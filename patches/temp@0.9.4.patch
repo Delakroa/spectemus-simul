@@ -1,0 +1,25 @@
+diff --git a/lib/temp.js b/lib/temp.js
+index 106e6496219da5171a6c9542043e8373ea56e17c..1956ced9ed305f34a88349d29368bd04d1aac96a 100644
+--- a/lib/temp.js
++++ b/lib/temp.js
+@@ -3,11 +3,18 @@ let path = require('path');
+ let cnst = require('constants');
+ 
+ let os         = require('os');
+-let rimraf     = require('rimraf');
+ let mkdirp     = require('mkdirp');
+ let osTmpdir   = require('os').tmpdir();
+ 
+-const rimrafSync = rimraf.sync;
++// Node 22+ is required by the build toolchain. Temporary paths are literal,
++// never glob patterns; use the standard cleanup API instead of rimraf 2/glob 7.
++const removeOptions = options => ({
++  recursive: true,
++  force: true,
++  maxRetries: options.maxBusyTries || 0
++});
++const rimraf = (file, options, callback) => fs.rm(file, removeOptions(options), callback);
++const rimrafSync = (file, options) => fs.rmSync(file, removeOptions(options));
+ 
+ //== helpers
+ //

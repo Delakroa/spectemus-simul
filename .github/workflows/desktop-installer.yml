@@ -53,6 +53,8 @@ jobs:
         run: brew install gnupg nasm
       - name: Установить зависимости
         run: pnpm install --frozen-lockfile
+      - name: Проверить совместимость безопасных зависимостей
+        run: pnpm test:dependency-security
       - name: Собрать закреплённый LiveKit sidecar
         shell: bash
         run: |
@@ -151,6 +153,8 @@ jobs:
           update: true
       - name: Установить зависимости
         run: pnpm install --frozen-lockfile
+      - name: Проверить совместимость безопасных зависимостей
+        run: pnpm test:dependency-security
       - name: Получить LiveKit sidecar
         shell: pwsh
         run: |
