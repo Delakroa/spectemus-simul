@@ -55,6 +55,9 @@
 - [SPS-724_DESKTOP_PUBLIC_ACCOUNT_BINDING.md](SPS-724_DESKTOP_PUBLIC_ACCOUNT_BINDING.md) —
   device-authorization привязка Electron host к public account без credential
   в URL и без ослабления Strict cookie.
+- [SPS-739_DETERMINISTIC_DEVICE_BINDING_TESTS.md](SPS-739_DETERMINISTIC_DEVICE_BINDING_TESTS.md) —
+  фиксированные часы в тестах привязки: сохранённые сессии не истекают
+  из-за смены календарной даты; продуктовая проверка срока не меняется.
 - [WT-690_PRODUCT_ROADMAP_STATE.md](WT-690_PRODUCT_ROADMAP_STATE.md) —
   фактический статус LAN hardening, public access foundation и внешний gate
   перед Internet mode.

@@ -6,9 +6,17 @@ import test from "node:test";
 
 import {
   assertPublicHttpsOrigin,
-  createDeviceBindingController,
+  createDeviceBindingController as createRealDeviceBindingController,
 } from "./device-binding.mjs";
 import { runAsIpcResult } from "./ipc-result.mjs";
+
+const fixtureNow = Date.parse("2026-11-10T10:00:00Z");
+function createDeviceBindingController(options) {
+  return createRealDeviceBindingController({
+    now: () => fixtureNow,
+    ...options,
+  });
+}
 
 test("rejects loopback and IP public API origins", () => {
   assert.throws(() => assertPublicHttpsOrigin("http://127.0.0.1:8080"));
@@ -41,7 +49,7 @@ test("keeps device credential out of renderer payload, validates openExternal an
         userCode: "ABCD-EFGH",
         verificationUri:
           "https://app.example.test/internet/link#binding=11111111-1111-4111-8111-111111111111",
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        expiresAt: new Date(fixtureNow + 60_000).toISOString(),
         intervalSeconds: 1,
         deviceCode: "d".repeat(43),
       });
@@ -155,7 +163,7 @@ test("rejects verification path prefix attacks and keeps local credential after 
         bindingId: "11111111-1111-4111-8111-111111111111",
         userCode: "ABCD-EFGH",
         verificationUri: "https://app.example.test/internet/link/extra",
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        expiresAt: new Date(fixtureNow + 60_000).toISOString(),
         intervalSeconds: 1,
         deviceCode: "d".repeat(43),
       }),
@@ -175,7 +183,7 @@ test("rejects verification path prefix attacks and keeps local credential after 
           userCode: "ABCD-EFGH",
           verificationUri:
             "https://app.example.test/internet/link#binding=11111111-1111-4111-8111-111111111111",
-          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          expiresAt: new Date(fixtureNow + 60_000).toISOString(),
           intervalSeconds: 1,
           deviceCode: "d".repeat(43),
         });
@@ -235,7 +243,7 @@ test("mints public LiveKit token via Bearer without exposing device credential t
         userCode: "ABCD-EFGH",
         verificationUri:
           "https://app.example.test/internet/link#binding=11111111-1111-4111-8111-111111111111",
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        expiresAt: new Date(fixtureNow + 60_000).toISOString(),
         intervalSeconds: 1,
         deviceCode: "d".repeat(43),
       });
@@ -333,7 +341,7 @@ test("mint throws 401/404/429 as plain problems for IPC envelope wrapping", asyn
           userCode: "ABCD-EFGH",
           verificationUri:
             "https://app.example.test/internet/link#binding=11111111-1111-4111-8111-111111111111",
-          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          expiresAt: new Date(fixtureNow + 60_000).toISOString(),
           intervalSeconds: 1,
           deviceCode: "d".repeat(43),
         });
@@ -445,7 +453,7 @@ test("mint throws 401/404/429 as plain problems for IPC envelope wrapping", asyn
           userCode: "ABCD-EFGH",
           verificationUri:
             "https://app.example.test/internet/link#binding=11111111-1111-4111-8111-111111111111",
-          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          expiresAt: new Date(fixtureNow + 60_000).toISOString(),
           intervalSeconds: 1,
           deviceCode: "d".repeat(43),
         });
@@ -641,7 +649,7 @@ test("changed packaged origin cannot reuse an old device credential", async () =
         JSON.stringify({
           deviceCredential: "c".repeat(43),
           apiOrigin: oldOrigin,
-          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          expiresAt: new Date(fixtureNow + 60_000).toISOString(),
           profile: {
             accountId: "11111111-1111-4111-8111-111111111111",
             displayName: "Host",
