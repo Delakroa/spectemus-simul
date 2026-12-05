@@ -36,6 +36,8 @@ const tar = app("tar");
 const minimatch = app("minimatch");
 const asar = app("@electron/asar");
 const asarRequire = createRequire(app.resolve("@electron/asar"));
+const electron = createRequire(desktop.resolve("electron"));
+const electronGet = createRequire(electron.resolve("@electron/get"));
 
 async function temporary(t) {
   const root = await mkdtemp(join(tmpdir(), "spectemus-dependency-test-"));
@@ -48,6 +50,8 @@ test("actual tooling resolves the reviewed security versions", () => {
   assert.equal(app("minimatch/package.json").version, "11.0.10");
   assert.equal(app("tar/package.json").version, "8.0.2");
   assert.equal(gyp("tar/package.json").version, "8.0.2");
+  assert.equal(gyp("undici/package.json").version, "6.29.2");
+  assert.equal(electronGet("undici/package.json").version, "7.30.5");
   assert.equal(asarRequire("glob/package.json").version, "14.0.6");
   assert.equal(asarRequire("minimatch/package.json").version, "11.0.10");
   const root = createRequire(new URL("../package.json", import.meta.url));
@@ -232,7 +236,12 @@ test(
 
 async function headerFixture(
   t,
-  { gzip = true, padding = false, badChecksum = false } = {},
+  {
+    gzip = true,
+    padding = false,
+    badChecksum = false,
+    closeConnection = false,
+  } = {},
 ) {
   const root = await temporary(t);
   const source = join(root, "source");
@@ -273,6 +282,7 @@ async function headerFixture(
   const requests = [];
   const server = createServer((request, response) => {
     requests.push(request.url);
+    if (closeConnection) response.setHeader("Connection", "close");
     if (request.url === `/v24.0.0/${archiveName}`) response.end(bytes);
     else if (request.url === "/v24.0.0/SHASUMS256.txt") response.end(checksums);
     else if (/^\/v24\.0\.0\/win-(x86|x64|arm64)\/node\.lib$/.test(request.url))
@@ -380,3 +390,56 @@ test(
     );
   },
 );
+
+test(
+  "real node-gyp survives a closed HTTP connection while the body is backpressured",
+  { timeout: 20_000 },
+  async (t) => {
+    const fixture = await headerFixture(t, {
+      gzip: false,
+      padding: true,
+      closeConnection: true,
+    });
+    await installHeaders(fixture);
+    await assertHeaders(fixture);
+  },
+);
+
+for (const [label, consumer] of [
+  ["node-gyp", gyp],
+  ["Electron download", electronGet],
+]) {
+  test(
+    `${label} undici does not crash when a peer closes a backpressured response`,
+    { timeout: 10_000 },
+    async (t) => {
+      const bytes = Buffer.alloc(512 * 1024, 65);
+      const expected = createHash("sha256").update(bytes).digest("hex");
+      const server = createServer((_request, response) => {
+        response.setHeader("Content-Length", String(bytes.length));
+        response.setHeader("Connection", "close");
+        response.end(bytes);
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      t.after(
+        () =>
+          new Promise((done) => {
+            server.close(done);
+            server.closeAllConnections();
+          }),
+      );
+      const source = `const {Agent,fetch}=require(${JSON.stringify(consumer.resolve("undici"))});
+      (async()=>{const agent=new Agent();try{const response=await fetch(process.argv[1],{dispatcher:agent});
+      await new Promise(done=>setTimeout(done,50));const bytes=await response.arrayBuffer();
+      process.stdout.write(require("node:crypto").createHash("sha256").update(Buffer.from(bytes)).digest("hex"));
+      }finally{await agent.close()}})().catch(error=>{console.error(error);process.exitCode=1});`;
+      const result = await execute(
+        process.execPath,
+        ["-e", source, `http://127.0.0.1:${server.address().port}/`],
+        { timeout: 5_000, maxBuffer: 64 * 1024, windowsHide: true },
+      );
+      assert.equal(result.stdout, expected);
+    },
+  );
+}

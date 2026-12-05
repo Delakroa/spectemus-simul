@@ -22,6 +22,8 @@ npm-пакетах: 1 Critical, 22 High и 3 Medium. Проверка PR сра�
 | ws             | 8.21.0 | 8.23.1  | Прямая dev-зависимость корня                             |
 | @electron/asar | 3.4.1  | 4.3.4   | Родитель устаревшего glob; override диапазона `^3`       |
 | glob           | 7.2.3  | 14.0.6  | Через ASAR 4; безопасный pin диапазона `^14`             |
+| undici 6       | 6.29.1 | 6.29.2  | node-gyp; security patch в той же линии                  |
+| undici 7       | 7.30.2 | 7.30.5  | Electron download и jsdom; security patch                |
 
 Проверены первичные advisories для
 [cross-spawn](https://github.com/advisories/GHSA-ghv9-86vm-4v8m),
@@ -69,6 +71,21 @@ Patch закреплён через `patchedDependencies` с hash в lockfile. �
 ненужной. Слепой перенос patch на другую версию node-gyp не допускается.
 Для tar 8 нужен Node.js 22+; CI и installer используют Node.js 24.
 
+## Завершение HTTP-соединения под backpressure
+
+Граничный тест загрузки архива с `Connection: close` воспроизвёл аварийный
+выход node-gyp: undici 6.29.1 бросал `AssertionError` из socket listener,
+пока распаковщик применял backpressure. Это
+[исправлено в undici 6.29.2](https://github.com/nodejs/undici/releases/tag/v6.29.2).
+Соответствующая линия 7.x также обновлена до
+[7.30.5](https://github.com/nodejs/undici/releases/tag/v7.30.5), включающей
+[security fixes 7.30.4](https://github.com/nodejs/undici/releases/tag/v7.30.4).
+
+Регрессионный тест запускает настоящий CLI в дочернем процессе и проверяет
+успешную установку после закрытия соединения сервером. Отдельно проверены
+HTTP-клиенты из зависимостей node-gyp и Electron download. Возврат к
+keep-alive-only тесту не считается исправлением падения.
+
 ## Проверки
 
 ```bash
@@ -87,7 +104,7 @@ literal cleanup temp и аргументы cross-spawn. HTTP-фикстура с
 
 Тест `.cmd` выполняется на Windows, symlink — на Unix. Команда включена в
 корневые `test`/`test:ci` и в оба installer jobs. На Mac целевой прогон:
-13 passed, 1 Windows-only skipped. `pnpm audit --json`: exit 0,
+16 passed, 1 Windows-only skipped. `pnpm audit --json`: exit 0,
 0 info/low/moderate/high/critical. `pnpm check` и frozen install — exit 0.
 Полный OSV scan и трёхплатформенная сборка
 фиксируются по фактическому результату CI, не подменяются локальными тестами.
