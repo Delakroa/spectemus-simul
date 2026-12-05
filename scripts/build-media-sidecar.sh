@@ -68,6 +68,13 @@ download_with_retry() {
 # ffmpeg падает до запуска с 0xC0000135. Кладём runtime рядом с
 # ffmpeg.exe/ffprobe.exe, как того требует Windows DLL search order, и
 # вместе с ним сохраняем лицензионные тексты.
+require_windows_runtime_tools() {
+  command -v cmp >/dev/null 2>&1 || {
+    echo "Для проверки лицензий Windows runtime нужен cmp (MSYS2 diffutils)." >&2
+    return 1
+  }
+}
+
 stage_windows_runtime_dependencies() {
   local output="$1"
   local mingw_prefix="${2:-${MINGW_PREFIX:-}}"
@@ -76,10 +83,39 @@ stage_windows_runtime_dependencies() {
     echo "MINGW_PREFIX не задан: нельзя подготовить Windows runtime FFmpeg." >&2
     return 1
   }
+  require_windows_runtime_tools || return 1
 
   local output_bin="$output/bin"
   local gcc_license_directory="$mingw_prefix/share/licenses/gcc-libs"
+  local cpp_license_directory="$gcc_license_directory"
   local winpthread_license_directory="$mingw_prefix/share/licenses/libwinpthread"
+
+  # GCC 16.2 в MSYS2 разделил gcc-libs на libgcc и libstdc++. Проверяем
+  # оба новых пакета целиком: старый каталог не должен скрыть неполный новый.
+  if [[ -d "$mingw_prefix/share/licenses/libgcc" || -d "$mingw_prefix/share/licenses/libstdc++" ]]; then
+    gcc_license_directory="$mingw_prefix/share/licenses/libgcc"
+    cpp_license_directory="$mingw_prefix/share/licenses/libstdc++"
+  fi
+
+  local license
+  local directory
+  for directory in "$gcc_license_directory" "$cpp_license_directory"; do
+    for license in COPYING3 COPYING.RUNTIME; do
+      [[ -r "$directory/$license" && -s "$directory/$license" ]] || {
+        echo "Не найден Windows runtime или его непустая лицензия: $directory/$license" >&2
+        return 1
+      }
+    done
+  done
+  # Сохраняем стабильные имена в installer и smoke. Общая копия допустима
+  # только когда тексты, поставленные с обеими DLL, действительно совпадают.
+  for license in COPYING3 COPYING.RUNTIME; do
+    cmp -s "$gcc_license_directory/$license" "$cpp_license_directory/$license" || {
+      echo "Лицензии libgcc и libstdc++ различаются: $license. Нужна отдельная упаковка обоих текстов." >&2
+      return 1
+    }
+  done
+
   local -a required_files=(
     "$mingw_prefix/bin/libgcc_s_seh-1.dll:$output_bin/libgcc_s_seh-1.dll"
     "$mingw_prefix/bin/libstdc++-6.dll:$output_bin/libstdc++-6.dll"
@@ -94,11 +130,14 @@ stage_windows_runtime_dependencies() {
 
   for entry in "${required_files[@]}"; do
     source="${entry%%:*}"
-    destination="${entry#*:}"
-    [[ -r "$source" ]] || {
-      echo "Не найден Windows runtime или его лицензия: $source" >&2
+    [[ -r "$source" && -s "$source" ]] || {
+      echo "Не найден Windows runtime или его непустая лицензия: $source" >&2
       return 1
     }
+  done
+  for entry in "${required_files[@]}"; do
+    source="${entry%%:*}"
+    destination="${entry#*:}"
     cp "$source" "$destination"
   done
 }
@@ -119,6 +158,10 @@ main() {
   local ffmpeg_binary
   local ffprobe_binary
   local -a configure_options
+
+  case "$(uname -s)" in
+    MINGW* | MSYS*) require_windows_runtime_tools || return 1 ;;
+  esac
 
   if ! command -v "$gpg_command" >/dev/null 2>&1 && [[ -x "/opt/homebrew/opt/gnupg/bin/gpg" ]]; then
     gpg_command="/opt/homebrew/opt/gnupg/bin/gpg"

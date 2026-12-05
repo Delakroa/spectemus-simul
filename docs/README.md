@@ -43,6 +43,9 @@
 - [SPS-740_DEPENDENCY_SECURITY_REFRESH.md](SPS-740_DEPENDENCY_SECURITY_REFRESH.md) —
   декабрьское обновление зависимостей, адаптация node-gyp к tar 8 и
   проверки совместимости сборки без ослабления Security Scan.
+- [SPS-741_WINDOWS_RUNTIME_LICENSE_LAYOUT.md](SPS-741_WINDOWS_RUNTIME_LICENSE_LAYOUT.md) —
+  поддержка разделённых пакетов MSYS2 при упаковке лицензий Windows runtime;
+  пропущенные, пустые и несовпадающие лицензии останавливают сборку.
 - [SPS-720_PUBLIC_LIVEKIT_TOKEN.md](SPS-720_PUBLIC_LIVEKIT_TOKEN.md) —
   короткоживущий LiveKit token для Internet-комнаты за fail-closed public
   LiveKit конфигурацией; Internet mode по-прежнему выключен.
