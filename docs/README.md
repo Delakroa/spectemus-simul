@@ -40,6 +40,9 @@
 - [SPS-719_DEPENDENCY_SECURITY_REMEDIATION.md](SPS-719_DEPENDENCY_SECURITY_REMEDIATION.md) —
   безопасные bump прямых зависимостей и узкие pnpm overrides; полный OSV scan
   снова без product findings.
+- [SPS-740_DEPENDENCY_SECURITY_REFRESH.md](SPS-740_DEPENDENCY_SECURITY_REFRESH.md) —
+  декабрьское обновление зависимостей, адаптация node-gyp к tar 8 и
+  проверки совместимости сборки без ослабления Security Scan.
 - [SPS-720_PUBLIC_LIVEKIT_TOKEN.md](SPS-720_PUBLIC_LIVEKIT_TOKEN.md) —
   короткоживущий LiveKit token для Internet-комнаты за fail-closed public
   LiveKit конфигурацией; Internet mode по-прежнему выключен.

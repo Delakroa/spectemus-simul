@@ -23,6 +23,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
       SPECTEMUS_PUBLIC_BUILD_ENABLED: ${{ inputs.public_origin != '' }}
       SPECTEMUS_PUBLIC_API_ORIGIN: ${{ inputs.public_origin }}
     strategy:
@@ -32,7 +33,7 @@ jobs:
           - arch: x64
             runner: macos-15-intel
           - arch: arm64
-            runner: macos-14
+            runner: macos-15
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -53,6 +54,8 @@ jobs:
         run: brew install gnupg nasm
       - name: Установить зависимости
         run: pnpm install --frozen-lockfile
+      - name: Проверить совместимость безопасных зависимостей
+        run: pnpm test:dependency-security
       - name: Собрать закреплённый LiveKit sidecar
         shell: bash
         run: |
@@ -151,6 +154,8 @@ jobs:
           update: true
       - name: Установить зависимости
         run: pnpm install --frozen-lockfile
+      - name: Проверить совместимость безопасных зависимостей
+        run: pnpm test:dependency-security
       - name: Получить LiveKit sidecar
         shell: pwsh
         run: |
