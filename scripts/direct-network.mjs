@@ -43,6 +43,9 @@ for (const [network, prefix] of [
   private4.addSubnet(network, prefix, "ipv4");
 
 export function isGlobalAddress(address) {
+  // A zone identifier is local to one machine, not a routable invitation host.
+  // WHATWG URL also rejects scoped IPv6; exclude it before opening a listener.
+  if (typeof address !== "string" || address.includes("%")) return false;
   const family = isIP(address ?? "");
   try {
     return family === 4

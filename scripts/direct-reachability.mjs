@@ -24,10 +24,13 @@ export async function startReachabilityProbe({
     !Number.isInteger(port) ||
     port < 0 ||
     port > 65535 ||
+    !Number.isInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > 120_000 ||
     (publicPort !== undefined &&
       (!Number.isInteger(publicPort) || publicPort < 1 || publicPort > 65535))
   )
-    throw new Error("Некорректный bind/public address или порт");
+    throw new Error("Некорректный bind/public address, порт или timeout");
   const path = `/direct-probe/${randomBytes(24).toString("base64url")}`;
   const localAddresses = new Set(
     ownAddresses.map(canonicalAddress).filter(Boolean),

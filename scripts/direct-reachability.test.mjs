@@ -57,6 +57,31 @@ test("CLI requires explicit listen and an existing non-loopback interface", () =
     "8.8.8.8",
   );
 });
+test("scoped public IPv6 and invalid timeout are rejected before listening", async () => {
+  for (const timeoutMs of [
+    0,
+    -1,
+    120_001,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+  ]) {
+    await assert.rejects(
+      startReachabilityProbe({
+        bindAddress: "127.0.0.1",
+        advertisedAddress: "8.8.8.8",
+        timeoutMs,
+      }),
+      /timeout/,
+    );
+  }
+  await assert.rejects(
+    startReachabilityProbe({
+      bindAddress: "127.0.0.1",
+      advertisedAddress: "2606:4700:4700::1111%en0",
+    }),
+    /Некорректный/,
+  );
+});
 test("loopback with spoofed XFF cannot satisfy the external gate", async (t) => {
   const probe = await startReachabilityProbe({
     bindAddress: "127.0.0.1",

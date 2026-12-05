@@ -36,7 +36,11 @@ test("only conservative global candidates, never private/CGNAT/docs/multicast", 
     "2001:db8::1",
     "2002:808:808::1",
     "3fff::1",
+    "2606:4700:4700::1111%en0",
+    "2606:4700:4700::1111%25en0",
     "invalid",
+    null,
+    123,
   ])
     assert.equal(isGlobalAddress(address), false, address);
   for (const address of ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"])
