@@ -68,6 +68,13 @@ download_with_retry() {
 # ffmpeg падает до запуска с 0xC0000135. Кладём runtime рядом с
 # ffmpeg.exe/ffprobe.exe, как того требует Windows DLL search order, и
 # вместе с ним сохраняем лицензионные тексты.
+require_windows_runtime_tools() {
+  command -v cmp >/dev/null 2>&1 || {
+    echo "Для проверки лицензий Windows runtime нужен cmp (MSYS2 diffutils)." >&2
+    return 1
+  }
+}
+
 stage_windows_runtime_dependencies() {
   local output="$1"
   local mingw_prefix="${2:-${MINGW_PREFIX:-}}"
@@ -76,6 +83,7 @@ stage_windows_runtime_dependencies() {
     echo "MINGW_PREFIX не задан: нельзя подготовить Windows runtime FFmpeg." >&2
     return 1
   }
+  require_windows_runtime_tools || return 1
 
   local output_bin="$output/bin"
   local gcc_license_directory="$mingw_prefix/share/licenses/gcc-libs"
@@ -150,6 +158,10 @@ main() {
   local ffmpeg_binary
   local ffprobe_binary
   local -a configure_options
+
+  case "$(uname -s)" in
+    MINGW* | MSYS*) require_windows_runtime_tools || return 1 ;;
+  esac
 
   if ! command -v "$gpg_command" >/dev/null 2>&1 && [[ -x "/opt/homebrew/opt/gnupg/bin/gpg" ]]; then
     gpg_command="/opt/homebrew/opt/gnupg/bin/gpg"

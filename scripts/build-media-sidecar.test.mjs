@@ -422,6 +422,35 @@ test("Windows runtime требует MINGW_PREFIX", () => {
   assert.match(result.stderr, /MINGW_PREFIX не задан/);
 });
 
+test("Windows license comparison fails early when cmp is unavailable", () => {
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      'source "$1"; PATH=""; require_windows_runtime_tools',
+      "bash",
+      script,
+    ],
+    { encoding: "utf8", timeout: 5_000 },
+  );
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /нужен cmp.*diffutils/);
+  assert.doesNotMatch(result.stderr, /различаются/);
+});
+
+test("Windows installer installs the license comparison tool explicitly", async () => {
+  const workflow = await readFile(
+    join(process.cwd(), ".github/workflows/desktop-installer.yml"),
+    "utf8",
+  );
+  const msysInstall =
+    /uses: msys2\/setup-msys2@[\s\S]*?install: >-([\s\S]*?)msystem:/.exec(
+      workflow,
+    )?.[1];
+  assert.ok(msysInstall, "MSYS2 install block must exist");
+  assert.match(msysInstall, /^\s+diffutils\s*$/m);
+});
+
 test("FFmpeg sidecar не зависит от случайных библиотек build runner", async () => {
   const source = await readFile(script, "utf8");
 

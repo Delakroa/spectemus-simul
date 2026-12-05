@@ -144,6 +144,7 @@ jobs:
         with:
           install: >-
             curl
+            diffutils
             gnupg
             make
             mingw-w64-x86_64-gcc
