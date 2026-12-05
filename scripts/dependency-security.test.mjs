@@ -105,7 +105,12 @@ test("actual builder stream packaging and public ASAR APIs remain compatible", a
     asar.extractFile(packager.outFile, "main.js").toString(),
     contents,
   );
-  assert.ok(asar.listPackage(packager.outFile).includes("/main.js"));
+  assert.ok(
+    asar
+      .listPackage(packager.outFile)
+      .map((file) => file.replaceAll("\\", "/"))
+      .includes("/main.js"),
+  );
   assert.equal(
     asar.statFile(packager.outFile, "main.js").size,
     Buffer.byteLength(contents),

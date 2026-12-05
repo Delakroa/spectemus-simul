@@ -92,6 +92,17 @@ literal cleanup temp и аргументы cross-spawn. HTTP-фикстура с
 Полный OSV scan и трёхплатформенная сборка
 фиксируются по фактическому результату CI, не подменяются локальными тестами.
 
+Первый installer-прогон выявил неверное ожидание разделителя в тесте
+`asar.listPackage` на Windows; сравнение теперь нормализует разделители,
+проверки содержимого архива сохранены. Mac ARM job был отменён до запуска:
+GitHub больше не поддерживает `macos-14`. По
+[объявлению GitHub](https://blog.github.com/changelog/2026-10-01-github-actions-macos-14-runner-image-retirement/)
+он заменён на стандартный ARM runner `macos-15`; Intel остаётся на
+`macos-15-intel`. Для macOS build явно задан
+`MACOSX_DEPLOYMENT_TARGET=14.0`, чтобы перенос runner не повышал цель сборки
+media sidecar по умолчанию. Это не заменяет проверку на физическом Mac с
+более старой системой.
+
 ## Границы и откат
 
 LAN, Internet-контракты, media pipeline, роутер и настройки сети не меняются.
