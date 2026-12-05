@@ -273,45 +273,61 @@ test("загрузка FFmpeg требует хотя бы один URL", () => 
   assert.match(result.stderr, /Не указан URL для загрузки/);
 });
 
-test("Windows media sidecar содержит MinGW runtime и его лицензии", async () => {
+async function windowsRuntimeFixture(t, layout = "legacy") {
   const root = await mkdtemp(join(tmpdir(), "spectemus-mingw-runtime-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
   const prefix = join(root, "mingw64");
   const output = join(root, "media");
+  const licenseDirectories =
+    layout === "legacy" ? ["gcc-libs"] : ["libgcc", "libstdc++"];
 
-  try {
-    await mkdir(join(prefix, "bin"), { recursive: true });
-    await mkdir(join(prefix, "share/licenses/gcc-libs"), { recursive: true });
-    await mkdir(join(prefix, "share/licenses/libwinpthread"), {
-      recursive: true,
-    });
-    await mkdir(join(output, "bin"), { recursive: true });
-    await Promise.all([
-      writeFile(join(prefix, "bin/libgcc_s_seh-1.dll"), "gcc-runtime"),
-      writeFile(join(prefix, "bin/libstdc++-6.dll"), "cpp-runtime"),
-      writeFile(join(prefix, "bin/libwinpthread-1.dll"), "winpthread"),
-      writeFile(join(prefix, "share/licenses/gcc-libs/COPYING3"), "gpl"),
-      writeFile(
-        join(prefix, "share/licenses/gcc-libs/COPYING.RUNTIME"),
-        "runtime-exception",
-      ),
-      writeFile(
-        join(prefix, "share/licenses/libwinpthread/COPYING"),
-        "winpthread-license",
-      ),
-    ]);
+  await mkdir(join(prefix, "bin"), { recursive: true });
+  await mkdir(join(prefix, "share/licenses/libwinpthread"), {
+    recursive: true,
+  });
+  await mkdir(join(output, "bin"), { recursive: true });
+  await Promise.all([
+    writeFile(join(prefix, "bin/libgcc_s_seh-1.dll"), "gcc-runtime"),
+    writeFile(join(prefix, "bin/libstdc++-6.dll"), "cpp-runtime"),
+    writeFile(join(prefix, "bin/libwinpthread-1.dll"), "winpthread"),
+    writeFile(
+      join(prefix, "share/licenses/libwinpthread/COPYING"),
+      "winpthread-license",
+    ),
+  ]);
+  for (const directory of licenseDirectories) {
+    const path = join(prefix, "share/licenses", directory);
+    await mkdir(path, { recursive: true });
+    await writeFile(join(path, "COPYING3"), "gpl");
+    await writeFile(join(path, "COPYING.RUNTIME"), "runtime-exception");
+  }
+  return { root, prefix, output };
+}
 
-    const result = spawnSync(
+function stageWindowsRuntime({ output, prefix }) {
+  return spawnSync(
+    "bash",
+    [
+      "-c",
+      'source "$1"; stage_windows_runtime_dependencies "$2" "$3"',
       "bash",
-      [
-        "-c",
-        'source "$1"; stage_windows_runtime_dependencies "$2" "$3"',
-        "bash",
-        script,
-        output,
-        prefix,
-      ],
-      { encoding: "utf8" },
-    );
+      script,
+      output,
+      prefix,
+    ],
+    {
+      encoding: "utf8",
+      timeout: 5_000,
+      env: { ...process.env, MINGW_PREFIX: "" },
+    },
+  );
+}
+
+for (const layout of ["legacy", "split"]) {
+  test(`Windows media sidecar содержит runtime и лицензии (${layout})`, async (t) => {
+    const fixture = await windowsRuntimeFixture(t, layout);
+    const { output } = fixture;
+    const result = stageWindowsRuntime(fixture);
 
     assert.equal(result.status, 0, result.stderr);
     assert.equal(
@@ -327,6 +343,10 @@ test("Windows media sidecar содержит MinGW runtime и его лицен�
       "winpthread",
     );
     assert.equal(
+      await readFile(join(output, "MINGW-GCC-COPYING3.txt"), "utf8"),
+      "gpl",
+    );
+    assert.equal(
       await readFile(join(output, "MINGW-GCC-RUNTIME-EXCEPTION.txt"), "utf8"),
       "runtime-exception",
     );
@@ -334,9 +354,72 @@ test("Windows media sidecar содержит MinGW runtime и его лицен�
       await readFile(join(output, "MINGW-WINPTHREAD-LICENSE.txt"), "utf8"),
       "winpthread-license",
     );
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+  });
+}
+
+for (const [label, mutate] of [
+  [
+    "missing license",
+    (prefix) => rm(join(prefix, "share/licenses/libgcc/COPYING3")),
+  ],
+  [
+    "empty license",
+    (prefix) =>
+      writeFile(join(prefix, "share/licenses/libstdc++/COPYING.RUNTIME"), ""),
+  ],
+  [
+    "different license",
+    (prefix) =>
+      writeFile(
+        join(prefix, "share/licenses/libstdc++/COPYING3"),
+        "different-gpl",
+      ),
+  ],
+  ["missing DLL", (prefix) => rm(join(prefix, "bin/libstdc++-6.dll"))],
+  [
+    "different runtime exception",
+    (prefix) =>
+      writeFile(
+        join(prefix, "share/licenses/libstdc++/COPYING.RUNTIME"),
+        "different-exception",
+      ),
+  ],
+  [
+    "empty winpthreads license",
+    (prefix) =>
+      writeFile(join(prefix, "share/licenses/libwinpthread/COPYING"), ""),
+  ],
+  [
+    "incomplete split with legacy fallback",
+    async (prefix) => {
+      await rm(join(prefix, "share/licenses/libstdc++"), { recursive: true });
+      const old = join(prefix, "share/licenses/gcc-libs");
+      await mkdir(old);
+      await writeFile(join(old, "COPYING3"), "gpl");
+      await writeFile(join(old, "COPYING.RUNTIME"), "runtime-exception");
+    },
+  ],
+]) {
+  test(`Windows runtime отклоняет ${label} до копирования`, async (t) => {
+    const fixture = await windowsRuntimeFixture(t, "split");
+    await mutate(fixture.prefix);
+    const result = stageWindowsRuntime(fixture);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /Не найден|различаются/);
+    await assert.rejects(
+      readFile(join(fixture.output, "bin/libgcc_s_seh-1.dll")),
+      { code: "ENOENT" },
+    );
+  });
+}
+
+test("Windows runtime требует MINGW_PREFIX", () => {
+  const result = stageWindowsRuntime({
+    output: "/tmp/unused-runtime",
+    prefix: "",
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /MINGW_PREFIX не задан/);
 });
 
 test("FFmpeg sidecar не зависит от случайных библиотек build runner", async () => {

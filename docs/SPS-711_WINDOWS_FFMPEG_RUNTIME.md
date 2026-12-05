@@ -24,6 +24,10 @@ Installer smoke на GitHub runner оставался зелёным, потом
 - В installer попадают тексты лицензий GCC Runtime Library Exception и
   winpthreads.
 - Package preflight и installed-app smoke требуют эти файлы.
+- [SPS-741](SPS-741_WINDOWS_RUNTIME_LICENSE_LAYOUT.md) поддерживает прежний
+  каталог лицензий `gcc-libs` и новый split layout `libgcc` / `libstdc++`.
+  В новом layout проверяются оба пакета; общие тексты в installer используются
+  только при их побайтовом совпадении.
 - Перед запуском Windows sidecar smoke заменяет `PATH` на каталог
   самого sidecar и системные каталоги Windows. Библиотеки MSYS2 больше
   не могут маскировать неполную сборку.
