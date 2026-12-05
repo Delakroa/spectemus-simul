@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import {
   DesktopMediaNormalizer,
@@ -326,11 +334,18 @@ test("classifyTranscodeStderr отличает отказ аудиокодека
   assert.equal(unrelatedFailure.code, "TRANSCODE_FAILED");
 });
 
-test("normalizer сохраняет stderr ffmpeg в лог-каталог и называет его в ошибке", async () => {
+test("normalizer сохраняет stderr ffmpeg в лог-каталог и называет его в ошибке", async (t) => {
   const directory = await mkdtemp(
     join(tmpdir(), "spectemus-normalized-media-"),
   );
   const logDirectory = await mkdtemp(join(tmpdir(), "spectemus-logs-"));
+  t.after(() =>
+    Promise.all(
+      [directory, logDirectory].map((path) =>
+        rm(path, { recursive: true, force: true }),
+      ),
+    ),
+  );
   const normalizer = new DesktopMediaNormalizer({
     ffmpegPath: "ffmpeg",
     ffprobePath: "ffprobe",
@@ -376,11 +391,67 @@ test("normalizer сохраняет stderr ffmpeg в лог-каталог и н
   assert.equal(error.code, "AUDIO_ENCODER_FAILED");
   assert.match(error.message, /Диагностика: /);
 
-  await new Promise((resolvePromise) => setImmediate(resolvePromise));
-  const logFiles = await readdir(logDirectory);
-  assert.equal(logFiles.length, 1);
-  const logContent = await readFile(join(logDirectory, logFiles[0]), "utf8");
-  assert.match(logContent, /output stream #0:1/);
+  await eventually(async () => {
+    const logFiles = await readdir(logDirectory);
+    assert.equal(logFiles.length, 1);
+    const logContent = await readFile(join(logDirectory, logFiles[0]), "utf8");
+    assert.match(logContent, /output stream #0:1/);
+  });
+});
+
+async function eventually(
+  check,
+  { attempts = 100, wait = () => delay(10) } = {},
+) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      await check();
+      return;
+    } catch (error) {
+      if (attempt === attempts - 1) throw error;
+      await wait();
+    }
+  }
+}
+
+test("ожидание диагностики проверяет готовность, а не один оборот event loop", async () => {
+  let ready = false;
+  let checks = 0;
+  await eventually(
+    () => {
+      checks += 1;
+      assert.equal(ready, true);
+    },
+    {
+      wait: async () => {
+        ready = true;
+      },
+    },
+  );
+  assert.equal(checks, 2);
+});
+
+test("ожидание диагностики не скрывает отсутствующий или неверный лог", async () => {
+  let checks = 0;
+  let waits = 0;
+  const failure = new Error("ожидаемый stderr не записан");
+  await assert.rejects(
+    eventually(
+      () => {
+        checks += 1;
+        throw failure;
+      },
+      {
+        attempts: 3,
+        wait: async () => {
+          waits += 1;
+        },
+      },
+    ),
+    (error) => error === failure,
+  );
+  assert.equal(checks, 3);
+  assert.equal(waits, 2);
 });
 
 function createChild({ closeOnSignal } = {}) {
