@@ -16,6 +16,9 @@
 - [SPS-737_HOST_SEGMENT_TRANSPORT_POC.md](SPS-737_HOST_SEGMENT_TRANSPORT_POC.md) —
   изолированный local proof fMP4 → DataChannel → MSE без live encoder;
   межсетевой gate остаётся открытым.
+- [SPS-738_DIRECT_REACHABILITY_GATE.md](SPS-738_DIRECT_REACHABILITY_GATE.md) —
+  проверка прямой доступности без внешних сервисов и изменения роутера;
+  ограниченная HTTP-проба не является защищённой комнатой.
 - [WT-662_README_PRODUCT_GUIDE.md](WT-662_README_PRODUCT_GUIDE.md) — граница
   между публичным руководством пользователя и внутренней историей проекта.
 - [WT-664_PRODUCT_ROADMAP_README.md](WT-664_PRODUCT_ROADMAP_README.md) —
