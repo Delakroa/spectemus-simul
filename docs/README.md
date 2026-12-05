@@ -46,6 +46,9 @@
 - [SPS-741_WINDOWS_RUNTIME_LICENSE_LAYOUT.md](SPS-741_WINDOWS_RUNTIME_LICENSE_LAYOUT.md) —
   поддержка разделённых пакетов MSYS2 при упаковке лицензий Windows runtime;
   пропущенные, пустые и несовпадающие лицензии останавливают сборку.
+- [SPS-742_DIAGNOSTIC_LOG_TEST_SYNCHRONIZATION.md](SPS-742_DIAGNOSTIC_LOG_TEST_SYNCHRONIZATION.md) —
+  тест ожидает фактическую фоновую запись stderr FFmpeg, а не один оборот
+  event loop; продуктовый normalizer не меняется.
 - [SPS-720_PUBLIC_LIVEKIT_TOKEN.md](SPS-720_PUBLIC_LIVEKIT_TOKEN.md) —
   короткоживущий LiveKit token для Internet-комнаты за fail-closed public
   LiveKit конфигурацией; Internet mode по-прежнему выключен.

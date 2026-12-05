@@ -53,6 +53,10 @@ node --test desktop/src/main/*.test.mjs
 
 Локально: desktop 54/54 (два новых теста).
 
+[SPS-742](SPS-742_DIAGNOSTIC_LOG_TEST_SYNCHRONIZATION.md) исправляет синхронизацию
+проверки лога: один `setImmediate` не гарантирует завершение фоновой записи.
+Тест теперь ограниченно ожидает реальное содержимое, не меняя normalizer.
+
 Оба новых теста проверены откатом: без разбора stderr по индексу output stream
 `classifyTranscodeStderr` тестового ассерта не проходит и всегда возвращает
 `TRANSCODE_FAILED`, а без вызова `persistTranscodeDiagnostics` интеграционный
