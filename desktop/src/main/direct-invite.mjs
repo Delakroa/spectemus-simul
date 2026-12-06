@@ -28,6 +28,7 @@ const ENCODED_HEADER = Buffer.from(JSON.stringify(HEADER)).toString(
   "base64url",
 );
 const CONSTRUCTION_TOKEN = Symbol("verified native invitation");
+const VERIFIED_INVITATIONS = new WeakSet();
 const PAYLOAD_FIELDS = Object.freeze([
   "schemaVersion",
   "roomId",
@@ -272,7 +273,17 @@ class VerifiedInvitation {
     this.#payload = payload;
     this.#hostFingerprint = hostFingerprint;
     this.#trust = trust;
+    VERIFIED_INVITATIONS.add(this);
     Object.freeze(this);
+  }
+  assertActive(settings = {}) {
+    return guarded(() => {
+      recordWithKeys(settings, [], ["now"]);
+      assertActive(
+        this.#payload,
+        settings.now === undefined ? Date.now : settings.now,
+      );
+    });
   }
   getEndpoint() {
     return this.#payload.endpoint;
@@ -383,6 +394,10 @@ class HostIdentity {
 
 export function createDirectHostIdentity() {
   return guarded(() => new HostIdentity());
+}
+
+export function isVerifiedDirectInvitation(value) {
+  return VERIFIED_INVITATIONS.has(value);
 }
 
 export function parseDirectInvitation(url, settings = {}) {

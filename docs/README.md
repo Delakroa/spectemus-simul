@@ -19,6 +19,9 @@
 - [SPS-743_NATIVE_DIRECT_INVITATION_TRUST.md](SPS-743_NATIVE_DIRECT_INVITATION_TRUST.md) —
   подписанное native-приглашение и проверка peer pin перед выдачей credential;
   без включения Internet mode и открытия сетевого listener.
+- [SPS-744_NATIVE_DIRECT_TLS_CLIENT.md](SPS-744_NATIVE_DIRECT_TLS_CLIENT.md) —
+  ограниченный native TLS-клиент: pin после handshake, timeout, отмена и cleanup;
+  без product API и внешнего listener.
 - [SPS-738_DIRECT_REACHABILITY_GATE.md](SPS-738_DIRECT_REACHABILITY_GATE.md) —
   проверка прямой доступности без внешних сервисов и изменения роутера;
   ограниченная HTTP-проба не является защищённой комнатой.
