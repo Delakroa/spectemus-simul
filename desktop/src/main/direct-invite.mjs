@@ -1,5 +1,6 @@
 import {
   createHash,
+  createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
   KeyObject,
@@ -320,10 +321,10 @@ class HostIdentity {
   #privateKey;
   #publicText;
   #fingerprint;
-  constructor() {
-    const keys = generateKeyPairSync("ed25519");
-    this.#privateKey = keys.privateKey;
-    const bytes = publicSpki(keys.publicKey);
+  constructor(token, privateKey) {
+    if (token !== CONSTRUCTION_TOKEN) invalid();
+    this.#privateKey = privateKey;
+    const bytes = publicSpki(createPublicKey(privateKey));
     this.#publicText = bytes.toString("base64url");
     this.#fingerprint = fingerprint(bytes);
     Object.freeze(this);
@@ -333,6 +334,12 @@ class HostIdentity {
   }
   toJSON() {
     return this.summary();
+  }
+  exportPrivateKeyForStorage() {
+    // Explicit main-only secret boundary. Never send this buffer through IPC or log it.
+    return guarded(() =>
+      this.#privateKey.export({ type: "pkcs8", format: "der" }),
+    );
   }
   createInvitation(options, settings = {}) {
     return guarded(() => {
@@ -393,7 +400,36 @@ class HostIdentity {
 }
 
 export function createDirectHostIdentity() {
-  return guarded(() => new HostIdentity());
+  return guarded(
+    () =>
+      new HostIdentity(
+        CONSTRUCTION_TOKEN,
+        generateKeyPairSync("ed25519").privateKey,
+      ),
+  );
+}
+
+export function restoreDirectHostIdentity(privateKeyBytes) {
+  return guarded(() => {
+    if (!Buffer.isBuffer(privateKeyBytes) || privateKeyBytes.length !== 48)
+      invalid();
+    const key = createPrivateKey({
+      key: privateKeyBytes,
+      format: "der",
+      type: "pkcs8",
+    });
+    const canonical = key.export({ type: "pkcs8", format: "der" });
+    try {
+      if (
+        key.asymmetricKeyType !== "ed25519" ||
+        !canonical.equals(privateKeyBytes)
+      )
+        invalid();
+      return new HostIdentity(CONSTRUCTION_TOKEN, key);
+    } finally {
+      canonical.fill(0);
+    }
+  });
 }
 
 export function isVerifiedDirectInvitation(value) {

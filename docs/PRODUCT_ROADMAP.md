@@ -141,7 +141,11 @@ SPS-744 добавляет ограниченный native TLS-клиент: т�
 TLS 1.3, реальный peer pin до credential, timeout, отмена и cleanup. Положительные
 и отрицательные handshake-тесты работают на loopback, не доказывают WAN.
 Клиент пока не подключён к app flow и не реализует HTTP или membership.
-Далее нужны стабильная identity, guest-only режим и server-side membership.
+SPS-745 сохраняет identity и явно подтверждённые ключи в main-only хранилище:
+safeStorage + AES-GCM, атомарные записи и отказ от автоматической замены
+повреждённого ключа. Хранилище ещё не подключено к startup или UI; реальная
+работа Keychain/DPAPI проверяется при интеграции и на release candidate.
+Далее нужны native guest-only entry и server-side membership.
 Подключение этого flow к пользовательскому Internet mode по-прежнему требует
 реального сетевого proof. Текущая неуточнённая топология роутеров не подменяется
 предположением и не меняется автоматически.

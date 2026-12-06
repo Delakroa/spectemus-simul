@@ -22,6 +22,9 @@
 - [SPS-744_NATIVE_DIRECT_TLS_CLIENT.md](SPS-744_NATIVE_DIRECT_TLS_CLIENT.md) —
   ограниченный native TLS-клиент: pin после handshake, timeout, отмена и cleanup;
   без product API и внешнего listener.
+- [SPS-745_NATIVE_IDENTITY_SECURE_STORE.md](SPS-745_NATIVE_IDENTITY_SECURE_STORE.md) —
+  постоянная Ed25519 identity и подтверждённые ключи в main-only хранилище;
+  safeStorage, AES-GCM и отказ от автоматического сброса.
 - [SPS-738_DIRECT_REACHABILITY_GATE.md](SPS-738_DIRECT_REACHABILITY_GATE.md) —
   проверка прямой доступности без внешних сервисов и изменения роутера;
   ограниченная HTTP-проба не является защищённой комнатой.
