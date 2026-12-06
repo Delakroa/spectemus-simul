@@ -10,6 +10,7 @@
     "inviteId",
     "endpoint",
     "hostPublicKey",
+    "tlsCertificate",
     "tlsSpkiSha256",
     "guestCapability",
     "issuedAt",
@@ -39,6 +40,12 @@
       "description": "Канонический Ed25519 public key DER/SPKI (44 байта), base64url без padding."
     },
     "tlsSpkiSha256": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+    "tlsCertificate": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "maxLength": 1366,
+      "description": "Публичный самоподписанный X.509 DER, не более 1024 байт, base64url. Runtime требует P-256/SHA-256, serverAuth, SAN spectemus-direct.invalid, совпадение SPKI pin и действительность на весь срок приглашения."
+    },
     "guestCapability": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{43}$",

@@ -7,6 +7,7 @@ import {
   sign,
   timingSafeEqual,
   verify,
+  X509Certificate,
 } from "node:crypto";
 
 import { canonicalAddress, isGlobalAddress } from "./direct-address.mjs";
@@ -16,6 +17,7 @@ export const MAX_DIRECT_INVITE_LENGTH = 2048;
 export const DEFAULT_DIRECT_INVITE_TTL_SECONDS = 600;
 export const MAX_DIRECT_INVITE_TTL_SECONDS = 900;
 export const DIRECT_INVITE_CLOCK_SKEW_SECONDS = 30;
+export const DIRECT_TLS_SERVER_NAME = "spectemus-direct.invalid";
 
 const MAX_NUMERIC_DATE = 253402300799;
 const HEADER = Object.freeze({
@@ -32,6 +34,7 @@ const PAYLOAD_FIELDS = Object.freeze([
   "inviteId",
   "endpoint",
   "hostPublicKey",
+  "tlsCertificate",
   "tlsSpkiSha256",
   "guestCapability",
   "issuedAt",
@@ -118,6 +121,38 @@ function fingerprint(bytes) {
   return createHash("sha256").update(bytes).digest("base64url");
 }
 
+function checkedCertificate(encoded) {
+  const bytes = decode(encoded);
+  if (bytes.length > 1024) invalid();
+  const certificate = new X509Certificate(bytes);
+  const key = certificate.publicKey;
+  const validFrom = certificate.validFromDate.getTime();
+  const validTo = certificate.validToDate.getTime();
+  if (
+    !certificate.raw.equals(bytes) ||
+    certificate.ca ||
+    certificate.issuer !== certificate.subject ||
+    key.asymmetricKeyType !== "ec" ||
+    key.asymmetricKeyDetails?.namedCurve !== "prime256v1" ||
+    certificate.signatureAlgorithmOid !== "1.2.840.10045.4.3.2" ||
+    !certificate.verify(key) ||
+    certificate.checkHost(DIRECT_TLS_SERVER_NAME, {
+      subject: "never",
+      wildcards: false,
+      partialWildcards: false,
+      multiLabelWildcards: false,
+      singleLabelSubdomains: false,
+    }) !== DIRECT_TLS_SERVER_NAME ||
+    certificate.keyUsage?.length !== 1 ||
+    certificate.keyUsage[0] !== "1.3.6.1.5.5.7.3.1" ||
+    !Number.isSafeInteger(validFrom) ||
+    !Number.isSafeInteger(validTo) ||
+    validFrom >= validTo
+  )
+    invalid();
+  return certificate;
+}
+
 function canonicalPayload(value) {
   return {
     schemaVersion: value.schemaVersion,
@@ -125,6 +160,7 @@ function canonicalPayload(value) {
     inviteId: value.inviteId,
     endpoint: { address: value.endpoint.address, port: value.endpoint.port },
     hostPublicKey: value.hostPublicKey,
+    tlsCertificate: value.tlsCertificate,
     tlsSpkiSha256: value.tlsSpkiSha256,
     guestCapability: value.guestCapability,
     issuedAt: value.issuedAt,
@@ -144,6 +180,9 @@ function checkedPayload(value) {
   decode(value.inviteId, 16);
   decode(value.hostPublicKey, 44);
   decode(value.tlsSpkiSha256, 32);
+  const certificate = checkedCertificate(value.tlsCertificate);
+  if (fingerprint(publicSpki(certificate.publicKey)) !== value.tlsSpkiSha256)
+    invalid();
   decode(value.guestCapability, 32);
   if (
     !isGlobalAddress(value.endpoint.address) ||
@@ -159,7 +198,9 @@ function checkedPayload(value) {
         Number.isSafeInteger(time) && time >= 1 && time <= MAX_NUMERIC_DATE,
     ) ||
     value.expiresAt <= value.issuedAt ||
-    value.expiresAt - value.issuedAt > MAX_DIRECT_INVITE_TTL_SECONDS
+    value.expiresAt - value.issuedAt > MAX_DIRECT_INVITE_TTL_SECONDS ||
+    certificate.validFromDate.getTime() > value.issuedAt * 1000 ||
+    certificate.validToDate.getTime() < value.expiresAt * 1000
   )
     invalid();
   const copy = canonicalPayload(value);
@@ -236,6 +277,12 @@ class VerifiedInvitation {
   getEndpoint() {
     return this.#payload.endpoint;
   }
+  getTrustedCertificate() {
+    // Public material only. Transport uses this per-connection CA, never a global override.
+    return new X509Certificate(
+      Buffer.from(this.#payload.tlsCertificate, "base64url"),
+    ).toString();
+  }
   summary() {
     return summary(this.#payload, this.#hostFingerprint, this.#trust);
   }
@@ -282,7 +329,7 @@ class HostIdentity {
       const now = settings.now === undefined ? Date.now : settings.now;
       recordWithKeys(
         options,
-        ["roomId", "endpoint", "tlsPublicKey"],
+        ["roomId", "endpoint", "tlsCertificate"],
         ["lifetimeSeconds"],
       );
       recordWithKeys(options.endpoint, ["address", "port"]);
@@ -298,6 +345,7 @@ class HostIdentity {
       )
         invalid();
       const issuedAt = currentSeconds(now);
+      if (!(options.tlsCertificate instanceof X509Certificate)) invalid();
       const payload = checkedPayload({
         schemaVersion: 1,
         roomId: options.roomId,
@@ -307,7 +355,10 @@ class HostIdentity {
           port: options.endpoint.port,
         },
         hostPublicKey: this.#publicText,
-        tlsSpkiSha256: fingerprint(publicSpki(options.tlsPublicKey)),
+        tlsCertificate: options.tlsCertificate.raw.toString("base64url"),
+        tlsSpkiSha256: fingerprint(
+          publicSpki(options.tlsCertificate.publicKey),
+        ),
         guestCapability: randomBytes(32).toString("base64url"),
         issuedAt,
         expiresAt: issuedAt + lifetime,

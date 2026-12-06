@@ -6,11 +6,16 @@ import {
   randomBytes,
   sign,
   verify,
+  X509Certificate,
 } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { once } from "node:events";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { connect, createServer } from "node:tls";
 import { inspect } from "node:util";
+
+import { createTestCertificate } from "../test-support/direct-certificates.mjs";
 
 import {
   createDirectHostIdentity,
@@ -20,6 +25,7 @@ import {
   MAX_DIRECT_INVITE_LENGTH,
   DEFAULT_DIRECT_INVITE_TTL_SECONDS,
   MAX_DIRECT_INVITE_TTL_SECONDS,
+  DIRECT_TLS_SERVER_NAME,
 } from "./direct-invite.mjs";
 
 const root = createRequire(new URL("../../../package.json", import.meta.url));
@@ -48,11 +54,18 @@ const example = JSON.parse(
     "utf8",
   ),
 );
-const NOW = example.issuedAt * 1000;
+const TLS_FIXTURE = await createTestCertificate();
+const TLS_CERTIFICATE = TLS_FIXTURE.certificate;
+const TLS_KEYS = {
+  publicKey: TLS_CERTIFICATE.publicKey,
+  privateKey: generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+    .privateKey,
+};
+const NOW = Math.floor(Date.now() / 1000) * 1000;
+const ISSUED_AT = NOW / 1000;
 const clock = () => NOW;
 const HEADER = { alg: "EdDSA", typ: "spectemus-direct-invite.v1+jws" };
 const SIGNING_KEYS = generateKeyPairSync("ed25519");
-const TLS_KEYS = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
 
 function spki(key) {
   return key.export({ type: "spki", format: "der" });
@@ -64,7 +77,10 @@ function basePayload(changes = {}) {
   return {
     ...example,
     hostPublicKey: spki(SIGNING_KEYS.publicKey).toString("base64url"),
+    tlsCertificate: TLS_CERTIFICATE.raw.toString("base64url"),
     tlsSpkiSha256: pin(TLS_KEYS.publicKey),
+    issuedAt: ISSUED_AT,
+    expiresAt: ISSUED_AT + 600,
     ...changes,
   };
 }
@@ -87,7 +103,7 @@ function fixture(changes = {}) {
     {
       roomId: example.roomId,
       endpoint: { address: "1.1.1.1", port: 9443 },
-      tlsPublicKey: TLS_KEYS.publicKey,
+      tlsCertificate: TLS_CERTIFICATE,
       ...changes,
     },
     { now: clock },
@@ -124,6 +140,13 @@ test("native invitation round-trip binds endpoint, room, identity and peer key",
     identity.summary().hostFingerprint,
   );
   assert.deepEqual(guest.getEndpoint(), { address: "1.1.1.1", port: 9443 });
+  assert.equal(guest.getTrustedCertificate(), TLS_CERTIFICATE.toString());
+  assert.equal(
+    new X509Certificate(guest.getTrustedCertificate()).checkHost(
+      DIRECT_TLS_SERVER_NAME,
+    ),
+    DIRECT_TLS_SERVER_NAME,
+  );
   assert.deepEqual(
     guest.getCredentialForPeerKey(TLS_KEYS.publicKey, { now: clock }),
     issued.getCredentialForHost(),
@@ -280,6 +303,11 @@ test("each signed field is protected against changes without a new signature", (
       p.hostPublicKey = spki(SIGNING_KEYS.publicKey).toString("base64url");
     },
     (p) => {
+      const bytes = Buffer.from(p.tlsCertificate, "base64url");
+      bytes[bytes.length - 1] ^= 1;
+      p.tlsCertificate = bytes.toString("base64url");
+    },
+    (p) => {
       p.tlsSpkiSha256 = randomBytes(32).toString("base64url");
     },
     (p) => {
@@ -404,11 +432,11 @@ test("even correctly signed malformed payloads and extra authority are rejected"
     { ...basePayload(), issuedAt: 1.5 },
     { ...basePayload(), issuedAt: "1796515200" },
     { ...basePayload(), expiresAt: 253402300800 },
-    { ...basePayload(), expiresAt: example.issuedAt },
-    { ...basePayload(), expiresAt: example.issuedAt - 1 },
+    { ...basePayload(), expiresAt: ISSUED_AT },
+    { ...basePayload(), expiresAt: ISSUED_AT - 1 },
     {
       ...basePayload(),
-      expiresAt: example.issuedAt + MAX_DIRECT_INVITE_TTL_SECONDS + 1,
+      expiresAt: ISSUED_AT + MAX_DIRECT_INVITE_TTL_SECONDS + 1,
     },
   ])
     expectCode(() =>
@@ -481,6 +509,175 @@ test("host signing key must be canonical Ed25519 SPKI, never another key type", 
     );
 });
 
+test("signed certificate is canonical, self-signed and bound to the peer pin", () => {
+  const certificate = TLS_CERTIFICATE.raw;
+  const damaged = Buffer.from(certificate);
+  damaged[damaged.length - 1] ^= 1;
+  for (const tlsCertificate of [
+    null,
+    "",
+    "not-a-certificate",
+    "A".repeat(1367),
+    damaged.toString("base64url"),
+    Buffer.concat([certificate, Buffer.from([0])]).toString("base64url"),
+    certificate.toString("base64url") + "=",
+  ])
+    expectCode(() =>
+      parseDirectInvitation(externalLink(basePayload({ tlsCertificate })), {
+        now: clock,
+      }),
+    );
+  expectCode(() =>
+    parseDirectInvitation(
+      externalLink(basePayload({ tlsSpkiSha256: pin(SIGNING_KEYS.publicKey) })),
+      { now: clock },
+    ),
+  );
+});
+
+test("certificate requires exact service SAN, serverAuth and no CA authority", async () => {
+  const certificates = await Promise.all([
+    createTestCertificate({ dnsName: "other.invalid" }),
+    createTestCertificate({ extensions: ["EKU=serverAuth"] }),
+    createTestCertificate({
+      extensions: [`SAN=DNS:${DIRECT_TLS_SERVER_NAME}`, "EKU=clientAuth"],
+    }),
+    createTestCertificate({
+      extensions: [
+        `SAN=DNS:${DIRECT_TLS_SERVER_NAME}`,
+        "EKU=serverAuth",
+        "BC=ca:true",
+      ],
+    }),
+  ]);
+  for (const { certificate } of certificates) {
+    expectCode(() => fixture({ tlsCertificate: certificate }));
+    expectCode(() =>
+      parseDirectInvitation(
+        externalLink(
+          basePayload({
+            tlsCertificate: certificate.raw.toString("base64url"),
+            tlsSpkiSha256: pin(certificate.publicKey),
+          }),
+        ),
+        { now: clock },
+      ),
+    );
+  }
+});
+
+test("certificate validity must cover the entire invitation, not just parsing time", () => {
+  const before = TLS_CERTIFICATE.validFromDate.getTime() / 1000;
+  const end = TLS_CERTIFICATE.validToDate.getTime() / 1000;
+  for (const [issuedAt, expiresAt] of [
+    [before - 1, before + 599],
+    [end - 599, end + 1],
+  ])
+    expectCode(() =>
+      parseDirectInvitation(
+        externalLink(basePayload({ issuedAt, expiresAt })),
+        { now: () => issuedAt * 1000 },
+      ),
+    );
+  expectCode(() =>
+    createDirectHostIdentity().createInvitation(
+      {
+        roomId: example.roomId,
+        endpoint: example.endpoint,
+        tlsCertificate: TLS_CERTIFICATE,
+      },
+      { now: () => (end - 1) * 1000 },
+    ),
+  );
+  const boundary = createDirectHostIdentity().createInvitation(
+    {
+      roomId: example.roomId,
+      endpoint: example.endpoint,
+      tlsCertificate: TLS_CERTIFICATE,
+      lifetimeSeconds: 1,
+    },
+    { now: () => (end - 1) * 1000 },
+  );
+  assert.equal(
+    parseDirectInvitation(boundary.getLinkForSharing(), {
+      now: () => (end - 1) * 1000,
+    }).summary().expiresAt,
+    end,
+  );
+});
+
+test("invitation certificate authenticates a real strict TLS 1.3 peer before credential release", async (t) => {
+  const { url, issued } = fixture();
+  const invitation = parseDirectInvitation(url, { now: clock });
+  const peers = new Set();
+  let received = "";
+  const server = createServer(
+    {
+      pfx: TLS_FIXTURE.pfx,
+      passphrase: TLS_FIXTURE.passphrase,
+      minVersion: "TLSv1.3",
+      maxVersion: "TLSv1.3",
+      ALPNProtocols: ["http/1.1"],
+    },
+    (peer) => {
+      peers.add(peer);
+      peer.on("error", () => {});
+      peer.on("data", (bytes) => {
+        received += bytes;
+      });
+      peer.on("close", () => peers.delete(peer));
+    },
+  );
+  server.on("tlsClientError", () => {});
+  const clients = new Set();
+  t.after(async () => {
+    for (const socket of clients) socket.destroy();
+    for (const peer of peers) peer.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  function dial(ca) {
+    // Only the test maps the advertised global address to loopback.
+    const socket = connect({
+      host: "127.0.0.1",
+      port: server.address().port,
+      ca,
+      servername: DIRECT_TLS_SERVER_NAME,
+      rejectUnauthorized: true,
+      minVersion: "TLSv1.3",
+      maxVersion: "TLSv1.3",
+      ALPNProtocols: ["http/1.1"],
+    });
+    clients.add(socket);
+    socket.setTimeout(3000, () =>
+      socket.destroy(new Error("test TLS timeout")),
+    );
+    socket.on("error", () => {});
+    socket.on("close", () => clients.delete(socket));
+    return socket;
+  }
+  const wrong = await createTestCertificate();
+  const rejected = dial(wrong.certificate.toString());
+  await assert.rejects(once(rejected, "secureConnect"));
+  assert.equal(received, "");
+  const socket = dial(invitation.getTrustedCertificate());
+  await once(socket, "secureConnect");
+  assert.equal(socket.authorized, true);
+  assert.equal(socket.getProtocol(), "TLSv1.3");
+  assert.equal(socket.alpnProtocol, "http/1.1");
+  assert.deepEqual(
+    invitation.getCredentialForPeerKey(
+      socket.getPeerX509Certificate().publicKey,
+      { now: clock },
+    ),
+    issued.getCredentialForHost(),
+  );
+  socket.end("authenticated test peer");
+  await once(socket, "close");
+  assert.equal(received, "authenticated test peer");
+});
+
 test("expiry is exact and is checked again after waiting for the peer", () => {
   const { url } = fixture({ lifetimeSeconds: 1 });
   const guest = parseDirectInvitation(url, { now: clock });
@@ -501,14 +698,14 @@ test("expiry is exact and is checked again after waiting for the peer", () => {
 
 test("clock skew is bounded and does not extend expiry", () => {
   const valid = basePayload({
-    issuedAt: example.issuedAt + 30,
-    expiresAt: example.issuedAt + 630,
+    issuedAt: ISSUED_AT + 30,
+    expiresAt: ISSUED_AT + 630,
   });
   assert.ok(parseDirectInvitation(externalLink(valid), { now: clock }));
   expectCode(
     () =>
       parseDirectInvitation(
-        externalLink({ ...valid, issuedAt: example.issuedAt + 31 }),
+        externalLink({ ...valid, issuedAt: ISSUED_AT + 31 }),
         { now: clock },
       ),
     "DIRECT_INVITE_NOT_YET_VALID",
@@ -516,7 +713,7 @@ test("clock skew is bounded and does not extend expiry", () => {
   expectCode(
     () =>
       parseDirectInvitation(externalLink(), {
-        now: () => example.expiresAt * 1000,
+        now: () => (ISSUED_AT + 600) * 1000,
       }),
     "DIRECT_INVITE_EXPIRED",
   );
@@ -545,7 +742,7 @@ test("issuance uses fresh random IDs/capabilities and does not accept caller-con
       {
         roomId: example.roomId,
         endpoint: example.endpoint,
-        tlsPublicKey: TLS_KEYS.publicKey,
+        tlsCertificate: TLS_CERTIFICATE,
       },
       { now: clock },
     );
@@ -586,8 +783,8 @@ test("issuer rejects malformed options and unsafe lifetimes", () => {
     { ...example.endpoint, host: "other" },
   ])
     expectCode(() => fixture({ endpoint }));
-  for (const tlsPublicKey of [TLS_KEYS.privateKey, "pem", null])
-    expectCode(() => fixture({ tlsPublicKey }));
+  for (const tlsCertificate of [TLS_KEYS.privateKey, "pem", null])
+    expectCode(() => fixture({ tlsCertificate }));
   expectCode(() => createDirectHostIdentity().createInvitation(null));
 });
 
@@ -612,7 +809,7 @@ test("invalid clocks, pinned fingerprints and unrecognized settings fail closed"
         {
           roomId: example.roomId,
           endpoint: example.endpoint,
-          tlsPublicKey: TLS_KEYS.publicKey,
+          tlsCertificate: TLS_CERTIFICATE,
         },
         { now },
       ),
@@ -636,7 +833,7 @@ test("error text never echoes link, secret, endpoint or raw native errors", () =
   const secret = issued.getCredentialForHost().guestCapability;
   const options = {
     endpoint: example.endpoint,
-    tlsPublicKey: TLS_KEYS.publicKey,
+    tlsCertificate: TLS_CERTIFICATE,
   };
   Object.defineProperty(options, "roomId", {
     enumerable: true,

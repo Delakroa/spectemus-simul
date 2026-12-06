@@ -366,6 +366,8 @@ for (const invalid of [
   { ...directInviteExample, role: "HOST" },
   { ...directInviteExample, guestCapability: "" },
   { ...directInviteExample, hostPublicKey: null },
+  { ...directInviteExample, tlsCertificate: "" },
+  { ...directInviteExample, tlsCertificate: "A".repeat(1367) },
   { ...directInviteExample, expiresAt: 1.5 },
   { ...directInviteExample, endpoint: { address: "host.example", port: 9443 } },
   { ...directInviteExample, endpoint: { address: "1.1.1.1", port: 0 } },
