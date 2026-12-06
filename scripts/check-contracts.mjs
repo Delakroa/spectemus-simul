@@ -335,3 +335,64 @@ console.log("[ok] Problem Details schema and example");
 console.log("[ok] WebSocket client event schema and example");
 console.log("[ok] WebSocket server event schemas and examples");
 console.log("[ok] Forward compatibility and invalid payload checks");
+
+const directInviteSchema = await readJson(
+  "schemas/direct-native-invite.schema.json",
+);
+const directInviteExample = await readJson(
+  "examples/direct/invitation-payload.json",
+);
+const validateDirectInvite = ajv.compile(directInviteSchema);
+assert.equal(
+  directInviteSchema.properties.roomId.pattern,
+  commonSchema.$defs.RoomId.pattern,
+  "Native invite keeps the opaque LAN-compatible RoomId shape",
+);
+const validateDirectHeader = ajv.compile({
+  $ref: `${directInviteSchema.$id}#/$defs/protectedHeader`,
+});
+assertValid(
+  validateDirectInvite,
+  directInviteExample,
+  "Direct native invitation payload",
+);
+assertValid(
+  validateDirectHeader,
+  { alg: "EdDSA", typ: "spectemus-direct-invite.v1+jws" },
+  "Direct native protected header",
+);
+for (const invalid of [
+  { ...directInviteExample, schemaVersion: 2 },
+  { ...directInviteExample, role: "HOST" },
+  { ...directInviteExample, guestCapability: "" },
+  { ...directInviteExample, hostPublicKey: null },
+  { ...directInviteExample, expiresAt: 1.5 },
+  { ...directInviteExample, endpoint: { address: "host.example", port: 9443 } },
+  { ...directInviteExample, endpoint: { address: "1.1.1.1", port: 0 } },
+  { ...directInviteExample, endpoint: { address: "1.1.1.1", port: 65536 } },
+  {
+    ...directInviteExample,
+    endpoint: { address: "1.1.1.1", port: 9443, path: "/api/v1/rooms" },
+  },
+])
+  assert.equal(
+    validateDirectInvite(invalid),
+    false,
+    "Native invite rejects invalid shape and extra authority",
+  );
+for (const header of [
+  { alg: "none", typ: "spectemus-direct-invite.v1+jws" },
+  { alg: "HS256", typ: "spectemus-direct-invite.v1+jws" },
+  { alg: "EdDSA", typ: "JWT" },
+  {
+    alg: "EdDSA",
+    typ: "spectemus-direct-invite.v1+jws",
+    jku: "https://untrusted.invalid/key",
+  },
+])
+  assert.equal(
+    validateDirectHeader(header),
+    false,
+    "Native invite uses one fixed JWS profile",
+  );
+console.log("[ok] Native direct invitation schema and invalid fixtures");

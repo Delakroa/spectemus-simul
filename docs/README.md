@@ -16,6 +16,9 @@
 - [SPS-737_HOST_SEGMENT_TRANSPORT_POC.md](SPS-737_HOST_SEGMENT_TRANSPORT_POC.md) —
   изолированный local proof fMP4 → DataChannel → MSE без live encoder;
   межсетевой gate остаётся открытым.
+- [SPS-743_NATIVE_DIRECT_INVITATION_TRUST.md](SPS-743_NATIVE_DIRECT_INVITATION_TRUST.md) —
+  подписанное native-приглашение и проверка peer pin перед выдачей credential;
+  без включения Internet mode и открытия сетевого listener.
 - [SPS-738_DIRECT_REACHABILITY_GATE.md](SPS-738_DIRECT_REACHABILITY_GATE.md) —
   проверка прямой доступности без внешних сервисов и изменения роутера;
   ограниченная HTTP-проба не является защищённой комнатой.

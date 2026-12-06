@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "roomId": "EREREREREREREREREREREQ",
+  "inviteId": "IiIiIiIiIiIiIiIiIiIiIg",
+  "endpoint": { "address": "1.1.1.1", "port": 9443 },
+  "hostPublicKey": "MCowBQYDK2VwAyEA11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+  "tlsSpkiSha256": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+  "guestCapability": "REREREREREREREREREREREREREREREREREREREREREQ",
+  "issuedAt": 1796515200,
+  "expiresAt": 1796515800
+}
