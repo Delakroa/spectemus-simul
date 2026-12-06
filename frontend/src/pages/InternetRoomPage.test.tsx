@@ -186,15 +186,27 @@ afterEach(() => {
 describe("InternetRoomPage", () => {
   it("browser guest получает token по cookie API и подключается к public LiveKit", async () => {
     vi.stubEnv("VITE_INTERNET_ROOM_RUNTIME_ENABLED", "true");
+    let resolveToken!: (response: ReturnType<typeof okJson>) => void;
+    const tokenResponse = new Promise<ReturnType<typeof okJson>>((resolve) => {
+      resolveToken = resolve;
+    });
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(okJson(roomAccess))
-      .mockResolvedValueOnce(okJson(publicToken));
+      .mockReturnValueOnce(tokenResponse);
     vi.stubGlobal("fetch", fetchMock);
 
-    renderRoom();
+    await act(async () => {
+      renderRoom();
+    });
+    expect(screen.getByRole("heading", { name: "Подключаем просмотр" })).toBeInTheDocument();
+    expect(connectLiveKitRoom).not.toHaveBeenCalled();
 
-    expect(await screen.findByRole("heading", { name: "Ждём фильм" })).toBeInTheDocument();
+    await act(async () => {
+      resolveToken(okJson(publicToken));
+      await tokenResponse;
+    });
+    expect(screen.getByRole("heading", { name: "Ждём фильм" })).toBeInTheDocument();
     expect(screen.getByText(/Роль: гость/)).toBeInTheDocument();
     expect(screen.getByText(/Хозяин ещё не опубликовал фильм/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Выбрать файл" })).not.toBeInTheDocument();
