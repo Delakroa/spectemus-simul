@@ -11,6 +11,8 @@
 - `schemas/problem-details.schema.json`: единая REST/WebSocket error model.
 - `schemas/websocket-client-event.schema.json`: допустимые команды browser -> backend.
 - `schemas/websocket-server-event.schema.json`: события backend -> browser.
+- `schemas/direct-native-invite.schema.json`: профиль подписанного native
+  приглашения, пока без endpoint, URL handler и включения Internet mode.
 - `examples/`: валидные contract fixtures.
 
 `x-implementation-status: planned` в OpenAPI означает согласованный будущий endpoint, а не доступную реализацию.
@@ -50,6 +52,23 @@
 - Public `roomName` — opaque HMAC-derived name, не LAN `RoomId` и не сырой UUID.
 - Public room не принимает и не возвращает movie bytes, local path, movie title,
   email или LiveKit API secret.
+
+## Прямое native-приглашение (SPS-743)
+
+Это независимый контракт, не `/api/v1` и не центральный `/api/v2`.
+Payload помещается в JWS Compact с точным protected header из schema и
+передаётся во fragment native-ссылки. Schema проверяет структуру; runtime
+дополнительно проверяет глобальность IP, каноническое кодирование, ключ,
+подпись, сроки и pin TLS peer. Подписанный публичный `tlsCertificate` позволяет
+проверять TLS с собственным per-connection CA без `rejectUnauthorized=false`.
+Пример содержит публичный ключ RFC 8037, публичный тестовый сертификат и
+фиктивные идентификаторы/секрет; адрес не используется для сетевого запроса.
+Дата сертификата в примере проверяется только как schema fixture. Runtime-тесты
+генерируют свежие сертификаты и явно передают часы проверки.
+
+Самоподпись ключом из ссылки не удостоверяет её отправителя. Первой ссылке
+нужен доверенный канал доставки; сохранённый fingerprint проверяется отдельно.
+Подробные границы: [SPS-743](../docs/SPS-743_NATIVE_DIRECT_INVITATION_TRUST.md).
 
 ## WebSocket
 
