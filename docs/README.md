@@ -25,6 +25,9 @@
 - [SPS-745_NATIVE_IDENTITY_SECURE_STORE.md](SPS-745_NATIVE_IDENTITY_SECURE_STORE.md) —
   постоянная Ed25519 identity и подтверждённые ключи в main-only хранилище;
   safeStorage, AES-GCM и отказ от автоматического сброса.
+- [SPS-746_PUBLIC_GUEST_TEST_SYNCHRONIZATION.md](SPS-746_PUBLIC_GUEST_TEST_SYNCHRONIZATION.md) —
+  явная синхронизация гостевого UI-теста после падения итогового main CI;
+  без изменения runtime или включения центрального Internet-контура.
 - [SPS-738_DIRECT_REACHABILITY_GATE.md](SPS-738_DIRECT_REACHABILITY_GATE.md) —
   проверка прямой доступности без внешних сервисов и изменения роутера;
   ограниченная HTTP-проба не является защищённой комнатой.
