@@ -30,6 +30,7 @@ const ENCODED_HEADER = Buffer.from(JSON.stringify(HEADER)).toString(
 );
 const CONSTRUCTION_TOKEN = Symbol("verified native invitation");
 const VERIFIED_INVITATIONS = new WeakSet();
+const ISSUED_INVITATIONS = new WeakSet();
 const PAYLOAD_FIELDS = Object.freeze([
   "schemaVersion",
   "roomId",
@@ -249,6 +250,7 @@ class IssuedInvitation {
     this.#payload = payload;
     this.#url = url;
     this.#hostFingerprint = hostFingerprint;
+    ISSUED_INVITATIONS.add(this);
     Object.freeze(this);
   }
   getLinkForSharing() {
@@ -434,6 +436,10 @@ export function restoreDirectHostIdentity(privateKeyBytes) {
 
 export function isVerifiedDirectInvitation(value) {
   return VERIFIED_INVITATIONS.has(value);
+}
+
+export function isIssuedDirectInvitation(value) {
+  return ISSUED_INVITATIONS.has(value);
 }
 
 export function parseDirectInvitation(url, settings = {}) {
