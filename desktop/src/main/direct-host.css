@@ -1,0 +1,30 @@
+.columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+select {
+  display: block;
+  width: 100%;
+  margin: 0.5rem 0;
+  padding: 0.55rem;
+  border: 1px solid #695581;
+  background: #100d18;
+  color: inherit;
+  font: inherit;
+}
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+#invitations {
+  padding-left: 1.5rem;
+}
+#invitations li {
+  padding-block: 0.65rem;
+}
+#invitations .actions,
+#stop {
+  margin-top: 0.5rem;
+}

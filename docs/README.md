@@ -37,6 +37,9 @@
 - [SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md](SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md) —
   отдельное окно гостя, подтверждение отпечатка и восстановление сессии
   без повторного использования ссылки; без host startup и media.
+- [SPS-750_NATIVE_DIRECT_HOST_ROOM.md](SPS-750_NATIVE_DIRECT_HOST_ROOM.md) —
+  явный запуск прямой комнаты хостом, локальный TLS, одноразовые приглашения
+  и отдельный отпечаток ключа; без внешних служб и передачи фильма.
 - [SPS-738_DIRECT_REACHABILITY_GATE.md](SPS-738_DIRECT_REACHABILITY_GATE.md) —
   проверка прямой доступности без внешних сервисов и изменения роутера;
   ограниченная HTTP-проба не является защищённой комнатой.

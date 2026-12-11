@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <link rel="stylesheet" href="./direct-guest.css" />
+    <link rel="stylesheet" href="./direct-host.css" />
+    <script defer src="./direct-host-view.js"></script>
+    <title>Прямая комната · Spectemus Simul</title>
+  </head>
+  <body>
+    <main>
+      <p class="eyebrow">SPECTEMUS SIMUL · ХОСТ</p>
+      <h1>Прямая комната</h1>
+      <p>
+        Проверка гостевого входа без внешнего сервера. Видео пока не передаётся.
+      </p>
+      <form id="setup">
+        <label for="bind">Адрес на этом компьютере</label>
+        <select id="bind" required></select>
+        <button id="refresh" type="button" class="secondary">
+          Обновить адреса
+        </button>
+        <div class="columns">
+          <label
+            >Локальный порт
+            <input id="port" type="number" min="1" max="65535" required
+          /></label>
+          <label
+            >Порт для гостя
+            <input id="public-port" type="number" min="1" max="65535" required
+          /></label>
+        </div>
+        <label for="public-address">Публичный IP для гостя</label>
+        <input
+          id="public-address"
+          type="text"
+          maxlength="45"
+          required
+          spellcheck="false"
+          autocomplete="off"
+        />
+        <p id="address-info">
+          Приложение не настраивает роутер. Для подключения извне нужен
+          доступный публичный адрес и входящий маршрут.
+        </p>
+        <button id="start" type="submit" disabled>
+          Открыть комнату и порт
+        </button>
+      </form>
+      <p id="status" role="status" aria-live="polite"></p>
+      <section id="room" hidden>
+        <h2>Приглашения</h2>
+        <p>
+          Отправьте ссылку гостю, а отпечаток ключа передайте отдельно по
+          доверенному каналу. Ссылка одноразовая.
+        </p>
+        <code id="fingerprint"></code>
+        <div class="actions">
+          <button id="copy-fingerprint" type="button" class="secondary">
+            Копировать отпечаток
+          </button>
+          <button id="issue" type="button">Новая ссылка</button>
+        </div>
+        <ol id="invitations"></ol>
+      </section>
+      <button id="stop" type="button" class="secondary" hidden>
+        Закрыть комнату
+      </button>
+    </main>
+  </body>
+</html>

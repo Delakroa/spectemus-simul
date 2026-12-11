@@ -72,10 +72,11 @@ Payload помещается в JWS Compact с точным protected header и�
 нужен доверенный канал доставки; сохранённый fingerprint проверяется отдельно.
 Подробные границы: [SPS-743](../docs/SPS-743_NATIVE_DIRECT_INVITATION_TRUST.md).
 
-## Native TLS transport (SPS-748)
+## Native TLS transport (SPS-748–750)
 
 Native transport SPS-748 описан в OpenAPI путями `/api/v1/direct/*` со статусом
-`native-library`: это ещё не включённый пользовательский режим. Только TLS 1.3
+`native-library`: это отдельная служба на машине хоста, не маршруты Java backend.
+SPS-750 запускает её только по явной команде в приложении хоста. Только TLS 1.3
 после проверки pin, без cookies/Origin/query. Redeem одноразовый без retry;
 bearer сессии проверяется при каждом GET и остаётся в main. Ответы `no-store`.
 Body ограничен 2048 байтами, заголовки 4096 байтами и 32 полями, запросы имеют
