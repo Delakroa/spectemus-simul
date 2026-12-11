@@ -66,6 +66,12 @@ test("public packaging требует matching config и origin в React UI", as
         publicApiOrigin: null,
       }),
     );
+    assert.match(runPreflight().stderr, /bundled keytool/);
+    await writeFile(
+      join(root, "desktop/.sidecars/runtime/bin/keytool"),
+      "test",
+      { mode: 0o755 },
+    );
     assert.match(runPreflight().stderr, /не совпадает с выбранным режимом/);
 
     await writeFile(

@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -15,6 +16,12 @@ import { fileURLToPath } from "node:url";
 import { createDeviceBindingController } from "./device-binding.mjs";
 import { DIRECT_GUEST_ARG } from "./direct-guest-entry.mjs";
 import { openDirectGuestWindow } from "./direct-guest-window.mjs";
+import {
+  createDirectHostCertificate,
+  resolveDirectKeytool,
+} from "./direct-host-certificate.mjs";
+import { openDirectHostWindow } from "./direct-host-window.mjs";
+import { createDirectSecurityStore } from "./direct-security-store.mjs";
 import {
   createPublicBuildConfig,
   loadPublicBuildConfig,
@@ -45,6 +52,8 @@ import { createShutdownCoordinator } from "./shutdown.mjs";
 
 let mainWindow;
 let guestEntry;
+let hostEntry;
+let hostCleanup = Promise.resolve();
 let quitting = false;
 let localGatewayOrigin;
 let publicGatewayOrigin;
@@ -63,7 +72,7 @@ supervisor.subscribe((status) => {
 const shutdownCoordinator = createShutdownCoordinator({
   clearMedia: () => mediaLibrary.clear(),
   quit: () => app.quit(),
-  stopSupervisor: () => supervisor.stop(),
+  stopSupervisor: () => Promise.allSettled([supervisor.stop(), hostCleanup]),
 });
 
 const guestOnly = process.argv.includes(DIRECT_GUEST_ARG);
@@ -90,6 +99,12 @@ if (isPrimaryInstance) {
       new MenuItem({
         label: "Гость",
         submenu: [{ label: "Прямое подключение…", click: showGuestWindow }],
+      }),
+    );
+    menu.append(
+      new MenuItem({
+        label: "Хост",
+        submenu: [{ label: "Прямая комната…", click: showDirectHostWindow }],
       }),
     );
     Menu.setApplicationMenu(menu);
@@ -346,11 +361,47 @@ if (isPrimaryInstance) {
   app.on("before-quit", (event) => {
     quitting = true;
     guestEntry?.dispose();
+    if (hostEntry) hostCleanup = hostEntry.dispose();
     shutdownCoordinator.handleBeforeQuit(event);
   });
 
   app.on("window-all-closed", () => {
     app.quit();
+  });
+}
+
+function showDirectHostWindow() {
+  if (quitting) return;
+  const existing = hostEntry?.window;
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.focus();
+    return;
+  }
+  // Wait for the previous window's room to release its listener before reopening.
+  void hostCleanup.then(() => {
+    if (quitting || (hostEntry && !hostEntry.window.isDestroyed())) return;
+    hostEntry = openDirectHostWindow({
+      loadIdentity: () =>
+        createDirectSecurityStore({
+          userDataPath: app.getPath("userData"),
+          safeStorageImpl: safeStorage,
+        }).loadOrCreateHostIdentity(),
+      makeCertificate: (signal) =>
+        createDirectHostCertificate(
+          resolveDirectKeytool({
+            packaged: app.isPackaged,
+            resourcesPath: process.resourcesPath,
+          }),
+          signal,
+          app.getPath("temp"),
+        ),
+      writeClipboard: (value) => clipboard.writeText(value),
+    });
+    const entry = hostEntry;
+    entry.window.once("closed", () => {
+      if (hostEntry === entry) hostCleanup = entry.dispose();
+    });
   });
 }
 

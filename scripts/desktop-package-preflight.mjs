@@ -10,6 +10,7 @@ import { resolveDesktopBuildSettings } from "./desktop-prepare.mjs";
 const platform = readPlatform(process.argv.slice(2));
 const root = process.cwd();
 const executable = platform === "win" ? "java.exe" : "java";
+const keytool = platform === "win" ? "keytool.exe" : "keytool";
 const livekit = platform === "win" ? "livekit-server.exe" : "livekit-server";
 const ffmpeg = platform === "win" ? "ffmpeg.exe" : "ffmpeg";
 const ffprobe = platform === "win" ? "ffprobe.exe" : "ffprobe";
@@ -26,6 +27,11 @@ const required = [
   [
     resolve(root, "desktop", ".sidecars", "runtime", "bin", executable),
     "bundled Java 25 runtime",
+    true,
+  ],
+  [
+    resolve(root, "desktop", ".sidecars", "runtime", "bin", keytool),
+    "bundled keytool для TLS прямой комнаты",
     true,
   ],
   [
