@@ -28,6 +28,9 @@
 - [SPS-746_PUBLIC_GUEST_TEST_SYNCHRONIZATION.md](SPS-746_PUBLIC_GUEST_TEST_SYNCHRONIZATION.md) —
   явная синхронизация гостевого UI-теста после падения итогового main CI;
   без изменения runtime или включения центрального Internet-контура.
+- [SPS-747_NATIVE_GUEST_AUTHORITY.md](SPS-747_NATIVE_GUEST_AUTHORITY.md) —
+  одноразовые приглашения, гостевые сессии, отзыв и лимиты на компьютере хоста;
+  main-only библиотека без listener и включения Internet mode.
 - [SPS-738_DIRECT_REACHABILITY_GATE.md](SPS-738_DIRECT_REACHABILITY_GATE.md) —
   проверка прямой доступности без внешних сервисов и изменения роутера;
   ограниченная HTTP-проба не является защищённой комнатой.
