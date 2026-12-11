@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spectemus-simul.invalid/contracts/schemas/direct-guest-transport.schema.json",
+  "$defs": {
+    "credential": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["roomId", "inviteId", "guestCapability", "expiresAt"],
+      "properties": {
+        "roomId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{22}$" },
+        "inviteId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{22}$" },
+        "guestCapability": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$",
+          "writeOnly": true
+        },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 253402300799
+        }
+      }
+    },
+    "redeem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "credential"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "credential": { "$ref": "#/$defs/credential" }
+      }
+    },
+    "member": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["roomId", "memberId", "role", "expiresAt"],
+      "properties": {
+        "roomId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{22}$" },
+        "memberId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{22}$" },
+        "role": { "const": "GUEST" },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 253402300799
+        }
+      }
+    },
+    "grant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "member", "bearer"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "member": { "$ref": "#/$defs/member" },
+        "bearer": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }
+      }
+    },
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "member"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "member": { "$ref": "#/$defs/member" }
+      }
+    },
+    "problem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "title",
+        "status",
+        "code",
+        "correlationId",
+        "retryable"
+      ],
+      "properties": {
+        "type": { "const": "about:blank" },
+        "title": { "const": "Запрос прямого доступа отклонён." },
+        "status": { "enum": [400, 401, 404, 409, 410, 429, 500] },
+        "code": {
+          "enum": [
+            "DIRECT_PROTOCOL_INVALID",
+            "DIRECT_SESSION_UNAVAILABLE",
+            "DIRECT_INVITE_UNAVAILABLE",
+            "DIRECT_ROOM_FULL",
+            "DIRECT_ACCESS_LIMIT",
+            "DIRECT_ROOM_UNAVAILABLE",
+            "DIRECT_RATE_LIMITED",
+            "DIRECT_TRANSPORT_FAILED"
+          ]
+        },
+        "correlationId": { "type": "string", "format": "uuid" },
+        "retryable": { "const": false }
+      }
+    }
+  }
+}

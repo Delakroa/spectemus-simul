@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "member": {
+    "roomId": "AAAAAAAAAAAAAAAAAAAAAA",
+    "memberId": "BBBBBBBBBBBBBBBBBBBBBA",
+    "role": "GUEST",
+    "expiresAt": 1893456000
+  }
+}

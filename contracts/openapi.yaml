@@ -27,6 +27,59 @@ tags:
     description: Planned account, membership и отзываемые invite для public Internet mode
 
 paths:
+  /api/v1/direct/invite-redemptions:
+    post:
+      summary: Одноразовый вход на отдельном native TLS listener хоста
+      description: |
+        Main-only библиотека, не маршрут Java backend и не включённый Internet mode.
+        TLS 1.3 и pin из приглашения обязательны до отправки тела. Content-Length
+        обязателен, body не более 2048 байт. Cookies, Origin, query и chunked body
+        запрещены. Повтор не идемпотентен: потеря ответа требует новой ссылки.
+      x-implementation-status: native-library
+      operationId: redeemDirectNativeInvitation
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas/direct-guest-transport.schema.json#/$defs/redeem"
+      responses:
+        "201":
+          description: Гостевой bearer; Cache-Control no-store, только native main
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/direct-guest-transport.schema.json#/$defs/grant"
+        default:
+          description: Безопасная ошибка; соединение закрывается
+          content:
+            application/problem+json:
+              schema:
+                $ref: "./schemas/direct-guest-transport.schema.json#/$defs/problem"
+  /api/v1/direct/session:
+    get:
+      summary: Проверить гостевую сессию на отдельном native TLS listener
+      description: |
+        Bearer проверяется при каждом запросе. Тело и query запрещены.
+        Смена участника внутри соединения запрещена. Отзыв и истечение комнаты
+        закрывают соединения; гостевого endpoint для owner-команд нет.
+      x-implementation-status: native-library
+      operationId: getDirectNativeSession
+      security: [{ directGuestBearer: [] }]
+      responses:
+        "200":
+          description: Текущий GUEST; Cache-Control no-store
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/direct-guest-transport.schema.json#/$defs/session"
+        default:
+          description: Безопасная ошибка; соединение закрывается
+          content:
+            application/problem+json:
+              schema:
+                $ref: "./schemas/direct-guest-transport.schema.json#/$defs/problem"
   /api/v1/health:
     get:
       tags: [System]
@@ -981,6 +1034,10 @@ paths:
 
 components:
   securitySchemes:
+    directGuestBearer:
+      type: http
+      scheme: bearer
+      description: Opaque гостевой bearer только для native TLS listener, не LAN или /api/v2
     sessionCookie:
       type: apiKey
       in: cookie
