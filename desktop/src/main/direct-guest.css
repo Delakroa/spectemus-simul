@@ -1,0 +1,83 @@
+:root {
+  color-scheme: dark;
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+  color: #f3ecfd;
+  background: #100d18;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 34rem;
+  margin: auto;
+  padding: 2rem;
+}
+h1 {
+  margin: 0;
+  font-size: 1.8rem;
+}
+h2 {
+  font-size: 1.125rem;
+}
+p {
+  color: #d3c7e3;
+}
+.eyebrow {
+  color: #c6a9ff;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  font-size: 0.75rem;
+}
+form,
+section {
+  padding: 1rem;
+  border: 1px solid #3b3051;
+  border-radius: 0.75rem;
+  background: #1b1529;
+}
+label {
+  display: block;
+  font-weight: 600;
+}
+input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin: 0.5rem 0 1rem;
+  padding: 0.6rem;
+  border-radius: 0.4rem;
+  border: 1px solid #695581;
+  background: #100d18;
+  color: inherit;
+  font: inherit;
+}
+code {
+  display: block;
+  overflow-wrap: anywhere;
+  margin: 0 0 1rem;
+}
+button {
+  background: #d4b8ff;
+  color: #1a112c;
+  padding: 0.6rem 1rem;
+  border: 0;
+  border-radius: 0.4rem;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.secondary {
+  background: #2f2444;
+  color: inherit;
+}
+.actions {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+:focus-visible {
+  outline: 2px solid #ffc37c;
+  outline-offset: 3px;
+}

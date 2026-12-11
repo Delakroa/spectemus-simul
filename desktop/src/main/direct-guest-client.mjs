@@ -1,5 +1,5 @@
 import { Agent, request } from "node:http";
-import { connectDirectPeer } from "./direct-tls.mjs";
+import { connectDirectPeer, DirectConnectionError } from "./direct-tls.mjs";
 import { DIRECT_TLS_SERVER_NAME } from "./direct-invite.mjs";
 import {
   DIRECT_BODY_LIMIT,
@@ -112,32 +112,65 @@ class NativeGuestSession {
   #agent;
   #bearer;
   #member;
+  #restore;
+  #cancel;
+  #ended = false;
   #busy = false;
-  constructor(connection, agent, grant) {
+  constructor(connection, agent, grant, restore, cancel) {
     this.#connection = connection;
     this.#agent = agent;
     this.#bearer = grant.bearer;
     this.#member = Object.freeze(grant.member);
+    this.#restore = restore;
+    this.#cancel = cancel;
     Object.freeze(this);
   }
   summary() {
     return Object.freeze({
       ...this.#member,
-      closed: this.#connection.summary().closed,
+      closed: this.#connection?.summary().closed ?? true,
     });
   }
   toJSON() {
     return this.summary();
   }
   close() {
-    this.#connection.close();
-    this.#agent.destroy();
+    this.#ended = true;
+    this.#cancel.abort();
+    this.#disconnect();
     this.#bearer = undefined;
   }
-  async checkAccess() {
+  #disconnect() {
+    this.#connection?.close();
+    this.#agent?.destroy();
+    this.#connection = undefined;
+    this.#agent = undefined;
+  }
+  watchDisconnect(listener) {
+    const socket = this.#connection?.getSocketForNativeTransport();
+    if (!socket) throw new DirectConnectionError("DIRECT_CONNECTION_CLOSED");
+    socket.once("close", listener);
+    return () => socket.off("close", listener);
+  }
+  async #verify(reconnect) {
     if (this.#busy) throw new DirectTransportError("DIRECT_PROTOCOL_INVALID");
+    if (this.#ended)
+      throw new DirectConnectionError("DIRECT_CONNECTION_CLOSED");
     this.#busy = true;
     try {
+      this.#restore.assertActive();
+      if (reconnect) {
+        this.#disconnect();
+        const connection = await this.#restore.dial();
+        if (this.#ended) {
+          connection.close();
+          throw new DirectConnectionError("DIRECT_CONNECTION_ABORTED");
+        }
+        this.#connection = connection;
+        this.#agent = agentFor(connection);
+      }
+      if (!this.#connection)
+        throw new DirectConnectionError("DIRECT_CONNECTION_CLOSED");
       this.#connection.getSocketForNativeTransport();
       const value = await exchange(this.#agent, DIRECT_SESSION_PATH, {
         bearer: this.#bearer,
@@ -148,26 +181,41 @@ class NativeGuestSession {
         value.member.expiresAt !== this.#member.expiresAt
       )
         throw new DirectTransportError("DIRECT_PROTOCOL_INVALID");
+      this.#restore.assertActive();
+      if (this.#ended)
+        throw new DirectConnectionError("DIRECT_CONNECTION_ABORTED");
       this.#connection.getSocketForNativeTransport();
       return this.summary();
     } catch (error) {
-      this.close();
-      throw error instanceof DirectTransportError
+      this.#disconnect();
+      if (!canRestoreDirectGuest(error)) this.close();
+      throw error instanceof DirectTransportError ||
+        error instanceof DirectConnectionError
         ? error
         : new DirectTransportError();
     } finally {
       this.#busy = false;
     }
   }
+  checkAccess() {
+    return this.#verify(false);
+  }
+  restoreAccess() {
+    return this.#verify(true);
+  }
 }
 
-// Only the verified TLS helper can provide a socket. No HTTP agent redial or proxy.
-export async function connectDirectGuest(
-  invitation,
-  options = {},
-  dependencies = {},
-) {
-  const connection = await connectDirectPeer(invitation, options, dependencies);
+export function canRestoreDirectGuest(error) {
+  return [
+    "DIRECT_CONNECTION_CLOSED",
+    "DIRECT_CONNECTION_FAILED",
+    "DIRECT_CONNECTION_TIMEOUT",
+    "DIRECT_TRANSPORT_FAILED",
+    "DIRECT_RATE_LIMITED",
+  ].includes(error?.code);
+}
+
+function agentFor(connection) {
   const agent = new Agent({
     proxyEnv: {},
     keepAlive: true,
@@ -185,6 +233,25 @@ export async function connectDirectGuest(
       callback(new DirectTransportError());
     }
   };
+  return agent;
+}
+
+// Each HTTP agent receives exactly one authenticated TLS socket, no redial or proxy.
+export async function connectDirectGuest(
+  invitation,
+  options = {},
+  dependencies = {},
+) {
+  const cancel = new AbortController();
+  options = {
+    ...options,
+    signal:
+      options.signal === undefined
+        ? cancel.signal
+        : AbortSignal.any([cancel.signal, options.signal]),
+  };
+  const connection = await connectDirectPeer(invitation, options, dependencies);
+  const agent = agentFor(connection);
   try {
     const grant = await exchange(agent, DIRECT_REDEEM_PATH, {
       credential: connection.getCredentialForNativeTransport(),
@@ -192,7 +259,12 @@ export async function connectDirectGuest(
     if (grant.member.roomId !== invitation.summary().roomId)
       throw new DirectTransportError("DIRECT_PROTOCOL_INVALID");
     connection.getSocketForNativeTransport();
-    return new NativeGuestSession(connection, agent, grant);
+    const restore = connection.createSessionDialForNativeTransport(
+      grant.member.expiresAt,
+      options,
+      dependencies,
+    );
+    return new NativeGuestSession(connection, agent, grant, restore, cancel);
   } catch (error) {
     connection.close();
     agent.destroy();
