@@ -13,6 +13,8 @@
 - `schemas/websocket-server-event.schema.json`: события backend -> browser.
 - `schemas/direct-native-invite.schema.json`: профиль подписанного native
   приглашения, пока без endpoint, URL handler и включения Internet mode.
+- `schemas/direct-guest-transport.schema.json`: DTO отдельного native TLS
+  transport SPS-748; не Java backend, не LAN и не центральный `/api/v2`.
 - `examples/`: валидные contract fixtures.
 
 `x-implementation-status: planned` в OpenAPI означает согласованный будущий endpoint, а не доступную реализацию.
@@ -69,6 +71,16 @@ Payload помещается в JWS Compact с точным protected header и�
 Самоподпись ключом из ссылки не удостоверяет её отправителя. Первой ссылке
 нужен доверенный канал доставки; сохранённый fingerprint проверяется отдельно.
 Подробные границы: [SPS-743](../docs/SPS-743_NATIVE_DIRECT_INVITATION_TRUST.md).
+
+## Native TLS transport (SPS-748)
+
+Native transport SPS-748 описан в OpenAPI путями `/api/v1/direct/*` со статусом
+`native-library`: это ещё не включённый пользовательский режим. Только TLS 1.3
+после проверки pin, без cookies/Origin/query. Redeem одноразовый без retry;
+bearer сессии проверяется при каждом GET и остаётся в main. Ответы `no-store`.
+Body ограничен 2048 байтами, заголовки 4096 байтами и 32 полями, запросы имеют
+дедлайн 5 секунд. Плохой запрос закрывает соединение. Owner-команд в сети нет.
+При отзыве и истечении комнаты transport закрывает связанные соединения.
 
 ## WebSocket
 

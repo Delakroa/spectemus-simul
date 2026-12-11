@@ -398,3 +398,45 @@ for (const header of [
     "Native invite uses one fixed JWS profile",
   );
 console.log("[ok] Native direct invitation schema and invalid fixtures");
+
+const directGuestSchema = await readJson(
+  "schemas/direct-guest-transport.schema.json",
+);
+ajv.addSchema(directGuestSchema);
+const directSession = await readJson("examples/direct/guest-session.json");
+const directRedeem = {
+  schemaVersion: 1,
+  credential: Object.fromEntries(
+    ["roomId", "inviteId", "guestCapability", "expiresAt"].map((key) => [
+      key,
+      directInviteExample[key],
+    ]),
+  ),
+};
+const directGrant = { ...directSession, bearer: "A".repeat(43) };
+for (const [name, valid, invalid] of [
+  ["redeem", directRedeem, { ...directRedeem, role: "HOST" }],
+  ["grant", directGrant, { ...directGrant, bearer: "bad" }],
+  [
+    "session",
+    directSession,
+    { ...directSession, member: { ...directSession.member, role: "HOST" } },
+  ],
+]) {
+  const validate = ajv.compile({
+    $ref: `${directGuestSchema.$id}#/$defs/${name}`,
+  });
+  assertValid(validate, valid, `Direct guest ${name}`);
+  assert.equal(validate(invalid), false);
+  assert.equal(validate({ ...valid, schemaVersion: 2 }), false);
+}
+assert.deepEqual(openApi.paths["/api/v1/direct/session"].get.security, [
+  { directGuestBearer: [] },
+]);
+assert.equal(
+  openApi.paths["/api/v1/direct/invite-redemptions"].post[
+    "x-implementation-status"
+  ],
+  "native-library",
+);
+console.log("[ok] Direct native guest transport contracts");

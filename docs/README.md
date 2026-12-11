@@ -31,6 +31,9 @@
 - [SPS-747_NATIVE_GUEST_AUTHORITY.md](SPS-747_NATIVE_GUEST_AUTHORITY.md) —
   одноразовые приглашения, гостевые сессии, отзыв и лимиты на компьютере хоста;
   main-only библиотека без listener и включения Internet mode.
+- [SPS-748_NATIVE_TLS_GUEST_TRANSPORT.md](SPS-748_NATIVE_TLS_GUEST_TRANSPORT.md) —
+  TLS-вход по приглашению, проверка гостевой сессии и закрытие соединений
+  при отзыве; без автозапуска listener и подключения к UI.
 - [SPS-738_DIRECT_REACHABILITY_GATE.md](SPS-738_DIRECT_REACHABILITY_GATE.md) —
   проверка прямой доступности без внешних сервисов и изменения роутера;
   ограниченная HTTP-проба не является защищённой комнатой.
