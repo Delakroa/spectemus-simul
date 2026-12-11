@@ -34,6 +34,9 @@
 - [SPS-748_NATIVE_TLS_GUEST_TRANSPORT.md](SPS-748_NATIVE_TLS_GUEST_TRANSPORT.md) —
   TLS-вход по приглашению, проверка гостевой сессии и закрытие соединений
   при отзыве; без автозапуска listener и подключения к UI.
+- [SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md](SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md) —
+  отдельное окно гостя, подтверждение отпечатка и восстановление сессии
+  без повторного использования ссылки; без host startup и media.
 - [SPS-738_DIRECT_REACHABILITY_GATE.md](SPS-738_DIRECT_REACHABILITY_GATE.md) —
   проверка прямой доступности без внешних сервисов и изменения роутера;
   ограниченная HTTP-проба не является защищённой комнатой.

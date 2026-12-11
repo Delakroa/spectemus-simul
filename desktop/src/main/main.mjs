@@ -3,6 +3,8 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  Menu,
+  MenuItem,
   safeStorage,
   shell,
 } from "electron";
@@ -11,6 +13,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createDeviceBindingController } from "./device-binding.mjs";
+import { DIRECT_GUEST_ARG } from "./direct-guest-entry.mjs";
+import { openDirectGuestWindow } from "./direct-guest-window.mjs";
 import {
   createPublicBuildConfig,
   loadPublicBuildConfig,
@@ -40,6 +44,8 @@ import {
 import { createShutdownCoordinator } from "./shutdown.mjs";
 
 let mainWindow;
+let guestEntry;
+let quitting = false;
 let localGatewayOrigin;
 let publicGatewayOrigin;
 let startupPromise;
@@ -60,10 +66,33 @@ const shutdownCoordinator = createShutdownCoordinator({
   stopSupervisor: () => supervisor.stop(),
 });
 
-const isPrimaryInstance = acquireDesktopInstanceLock(app, focusMainWindow);
+const guestOnly = process.argv.includes(DIRECT_GUEST_ARG);
+const isPrimaryInstance = acquireDesktopInstanceLock(app, (_event, argv) => {
+  if (guestOnly || argv.includes(DIRECT_GUEST_ARG))
+    void app.whenReady().then(showGuestWindow);
+  else focusMainWindow();
+});
 
 if (isPrimaryInstance) {
   app.whenReady().then(async () => {
+    if (guestOnly) {
+      showGuestWindow();
+      return;
+    }
+    const menu =
+      Menu.getApplicationMenu() ??
+      Menu.buildFromTemplate([
+        ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
+        { role: "editMenu" },
+        { role: "windowMenu" },
+      ]);
+    menu.append(
+      new MenuItem({
+        label: "Гость",
+        submenu: [{ label: "Прямое подключение…", click: showGuestWindow }],
+      }),
+    );
+    Menu.setApplicationMenu(menu);
     let publicBuildConfig;
     try {
       publicBuildConfig = await loadPublicBuildConfig({
@@ -315,12 +344,25 @@ async function waitForStartupToSettle() {
 
 if (isPrimaryInstance) {
   app.on("before-quit", (event) => {
+    quitting = true;
+    guestEntry?.dispose();
     shutdownCoordinator.handleBeforeQuit(event);
   });
 
   app.on("window-all-closed", () => {
     app.quit();
   });
+}
+
+function showGuestWindow() {
+  if (quitting) return;
+  const guestWindow = guestEntry?.window;
+  if (guestWindow && !guestWindow.isDestroyed()) {
+    if (guestWindow.isMinimized()) guestWindow.restore();
+    guestWindow.focus();
+    return;
+  }
+  guestEntry = openDirectGuestWindow();
 }
 
 function focusMainWindow() {

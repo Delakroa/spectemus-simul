@@ -488,6 +488,113 @@ test("revoke synchronously destroys the accepted TLS socket", async (t) => {
   assert.equal(accepted[0].destroyed, true);
 });
 
+test("reconnect after invite expiry uses only the bearer and keeps the original member", async (t) => {
+  const f = await fixture(t);
+  const { invitation } = f.issue();
+  const methods = [];
+  f.server.on("request", (req) => methods.push(req.method));
+  const guest = await native(t, f, { invitation });
+  const initial = guest.summary();
+  const previous = f.socket();
+  const closed = once(previous, "close");
+  previous.destroy();
+  await closed;
+  f.setTime(invitation.summary().expiresAt * 1000);
+  assert.deepEqual(await guest.restoreAccess(), initial);
+  assert.notEqual(f.socket(), previous);
+  assert.deepEqual(methods, ["POST", "GET"]);
+  assert.equal(f.transport.summary().activeGuests, 1);
+});
+
+test("revocation denies resume; terminal session cannot dial a second time", async (t) => {
+  const f = await fixture(t);
+  const guest = await native(t, f);
+  const closed = once(f.socket(), "close");
+  f.transport.revokeMember(guest.summary().memberId);
+  await closed;
+  await assert.rejects(guest.restoreAccess(), {
+    code: "DIRECT_SESSION_UNAVAILABLE",
+  });
+  const deniedSocket = f.socket();
+  await assert.rejects(guest.restoreAccess(), {
+    code: "DIRECT_CONNECTION_CLOSED",
+  });
+  assert.equal(f.socket(), deniedSocket);
+  assert.equal(f.transport.summary().activeGuests, 0);
+});
+
+test("expired membership never dials to resume", async (t) => {
+  const f = await fixture(t);
+  const guest = await native(t, f);
+  const original = f.socket();
+  f.setTime(f.room.expiresAt * 1000);
+  await assert.rejects(guest.restoreAccess(), {
+    code: "DIRECT_SESSION_EXPIRED",
+  });
+  assert.equal(f.socket(), original);
+});
+
+test("closing the guest aborts a pending reconnect before TLS completes", async (t) => {
+  const f = await fixture(t);
+  let stalled,
+    pause = false;
+  const guest = await connectDirectGuest(f.issue().invitation, f.options, {
+    connectTls: (options) => {
+      if (!pause) return f.dependencies.connectTls(options);
+      stalled = tcpConnect(f.server.address().port, "127.0.0.1");
+      return stalled;
+    },
+  });
+  t.after(() => guest.close());
+  pause = true;
+  const pending = guest.restoreAccess();
+  const rejected = assert.rejects(pending, {
+    code: "DIRECT_CONNECTION_ABORTED",
+  });
+  await once(stalled, "connect");
+  guest.close();
+  await rejected;
+  assert.equal(stalled.destroyed, true);
+  assert.equal(guest.summary().closed, true);
+});
+
+test("resume cannot send bearer to a server with a different TLS key", async (t) => {
+  const f = await fixture(t);
+  let bytes = 0,
+    replaced = false;
+  const other = tlsServer(
+    {
+      pfx: otherCertificate.pfx,
+      passphrase: otherCertificate.passphrase,
+      ALPNProtocols: ["http/1.1"],
+    },
+    (socket) => {
+      socket.on("error", () => {});
+      socket.on("data", (chunk) => (bytes += chunk.length));
+    },
+  );
+  other.on("tlsClientError", () => {});
+  other.listen(0, "127.0.0.1");
+  await once(other, "listening");
+  t.after(() => new Promise((resolve) => other.close(resolve)));
+  const guest = await connectDirectGuest(f.issue().invitation, f.options, {
+    connectTls: (options) =>
+      replaced
+        ? tlsConnect({
+            ...options,
+            host: "127.0.0.1",
+            port: other.address().port,
+          })
+        : f.dependencies.connectTls(options),
+  });
+  t.after(() => guest.close());
+  replaced = true;
+  await assert.rejects(guest.restoreAccess(), {
+    code: "DIRECT_CONNECTION_UNTRUSTED",
+  });
+  assert.equal(bytes, 0);
+});
+
 test("malformed or redirect responses close client without redial or leaking response detail", async (t) => {
   const identity = createDirectHostIdentity();
   const issued = identity.createInvitation(

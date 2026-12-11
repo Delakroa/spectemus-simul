@@ -1,4 +1,4 @@
-import { X509Certificate } from "node:crypto";
+import { createHash, timingSafeEqual, X509Certificate } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { connect as connectTls } from "node:tls";
 
@@ -23,6 +23,7 @@ const MESSAGES = Object.freeze({
   DIRECT_CONNECTION_UNTRUSTED:
     "Подлинность соединения не подтверждена. Подключение отклонено.",
   DIRECT_CONNECTION_CLOSED: "Соединение с хостом закрыто.",
+  DIRECT_SESSION_EXPIRED: "Срок действия гостевой сессии истёк.",
 });
 
 export class DirectConnectionError extends Error {
@@ -69,16 +70,16 @@ function destroy(socket) {
 
 class DirectConnection {
   #socket;
-  #invitation;
+  #target;
   #peerKey;
   #now;
   #state;
   #cleanup;
-  constructor(token, socket, invitation, peerKey, now, state, cleanup) {
+  constructor(token, socket, target, peerKey, now, state, cleanup) {
     if (token !== CONSTRUCTION_TOKEN)
       throw new DirectConnectionError("DIRECT_CONNECTION_INVALID_INPUT");
     this.#socket = socket;
-    this.#invitation = invitation;
+    this.#target = target;
     this.#peerKey = peerKey;
     this.#now = now;
     this.#state = state;
@@ -103,13 +104,51 @@ class DirectConnection {
   getCredentialForNativeTransport() {
     this.#assertOpen();
     try {
-      return this.#invitation.getCredentialForPeerKey(this.#peerKey, {
-        now: this.#now,
-      });
+      if (!this.#target.credential)
+        throw new DirectConnectionError("DIRECT_CONNECTION_INVALID_INPUT");
+      return this.#target.credential(this.#peerKey, this.#now);
     } catch (error) {
       this.close();
       throw safeError(error);
     }
+  }
+  createSessionDialForNativeTransport(expiresAt, options, dependencies) {
+    this.#assertOpen();
+    if (!this.#target.credential)
+      throw new DirectConnectionError("DIRECT_CONNECTION_INVALID_INPUT");
+    const now = this.#now;
+    const remaining = expiresAt * 1000 - now();
+    if (
+      !Number.isSafeInteger(remaining) ||
+      remaining <= 0 ||
+      remaining > (4 * 3600 + 30) * 1000
+    )
+      throw new DirectConnectionError("DIRECT_CONNECTION_INVALID_INPUT");
+    const deadline = performance.now() + remaining;
+    const pin = peerPin(this.#peerKey);
+    const target = {
+      endpoint: this.#target.endpoint,
+      certificate: this.#target.certificate,
+      summary: this.#target.summary,
+      assertActive() {
+        const time = now();
+        if (
+          !Number.isSafeInteger(time) ||
+          time >= expiresAt * 1000 ||
+          performance.now() >= deadline
+        )
+          throw new DirectConnectionError("DIRECT_SESSION_EXPIRED");
+      },
+      confirmPeer(key) {
+        if (!timingSafeEqual(peerPin(key), pin))
+          throw new DirectConnectionError("DIRECT_CONNECTION_UNTRUSTED");
+      },
+    };
+    return Object.freeze({
+      assertActive: target.assertActive,
+      dial: () =>
+        openDirectConnection(target, { ...options, now }, dependencies),
+    });
   }
   close() {
     this.#state.closed = true;
@@ -117,7 +156,7 @@ class DirectConnection {
     destroy(this.#socket);
   }
   summary() {
-    const { roomId, hostFingerprint } = this.#invitation.summary();
+    const { roomId, hostFingerprint } = this.#target.summary;
     return Object.freeze({
       roomId,
       hostFingerprint,
@@ -135,18 +174,42 @@ class DirectConnection {
   }
 }
 
+function peerPin(key) {
+  return createHash("sha256")
+    .update(key.export({ type: "spki", format: "der" }))
+    .digest();
+}
+
 // Main-only. Dependencies are injectable for tests, never IPC/renderer options.
 export async function connectDirectPeer(
   invitation,
   options = {},
   dependencies = {},
 ) {
+  if (!isVerifiedDirectInvitation(invitation))
+    throw new DirectConnectionError("DIRECT_CONNECTION_INVALID_INPUT");
+  const { roomId, hostFingerprint } = invitation.summary();
+  const credential = (key, now) =>
+    invitation.getCredentialForPeerKey(key, { now });
+  return openDirectConnection(
+    {
+      endpoint: invitation.getEndpoint(),
+      certificate: invitation.getTrustedCertificate(),
+      summary: { roomId, hostFingerprint },
+      credential,
+      assertActive: (now) => invitation.assertActive({ now }),
+      confirmPeer: credential,
+    },
+    options,
+    dependencies,
+  );
+}
+
+async function openDirectConnection(target, options, dependencies) {
   let signal, timeoutMs, now, dial;
   try {
     closedRecord(options, ["signal", "timeoutMs", "now"]);
     closedRecord(dependencies, ["connectTls"]);
-    if (!isVerifiedDirectInvitation(invitation))
-      throw new DirectConnectionError("DIRECT_CONNECTION_INVALID_INPUT");
     signal = options.signal;
     timeoutMs =
       options.timeoutMs === undefined
@@ -167,7 +230,7 @@ export async function connectDirectPeer(
       throw new DirectConnectionError("DIRECT_CONNECTION_INVALID_INPUT");
     if (signal?.aborted)
       throw new DirectConnectionError("DIRECT_CONNECTION_ABORTED");
-    invitation.assertActive({ now });
+    target.assertActive(now);
     if (signal?.aborted)
       throw new DirectConnectionError("DIRECT_CONNECTION_ABORTED");
   } catch (error) {
@@ -214,7 +277,14 @@ export async function connectDirectPeer(
       }
     };
     const onError = () => {
-      if (!settled) fail(new DirectConnectionError());
+      if (!settled)
+        fail(
+          new DirectConnectionError(
+            !target.credential && socket?.authorizationError
+              ? "DIRECT_CONNECTION_UNTRUSTED"
+              : "DIRECT_CONNECTION_FAILED",
+          ),
+        );
       else {
         state.closed = true;
         clearAbort();
@@ -249,14 +319,15 @@ export async function connectDirectPeer(
         if (!(peer instanceof X509Certificate))
           throw new DirectConnectionError("DIRECT_CONNECTION_UNTRUSTED");
         // Actual peer key only, after the strict TLS handshake. No application write here.
-        invitation.getCredentialForPeerKey(peer.publicKey, { now });
+        if (!target.credential) target.assertActive(now);
+        target.confirmPeer(peer.publicKey, now);
         if (settled) return;
         if (socket.destroyed)
           throw new DirectConnectionError("DIRECT_CONNECTION_CLOSED");
         const connection = new DirectConnection(
           CONSTRUCTION_TOKEN,
           socket,
-          invitation,
+          target,
           peer.publicKey,
           now,
           state,
@@ -281,12 +352,12 @@ export async function connectDirectPeer(
         onAbort();
         return;
       }
-      const { address: host, port } = invitation.getEndpoint();
+      const { address: host, port } = target.endpoint;
       socket = dial({
         host,
         port,
         servername: DIRECT_TLS_SERVER_NAME,
-        ca: invitation.getTrustedCertificate(),
+        ca: target.certificate,
         rejectUnauthorized: true,
         minVersion: "TLSv1.3",
         maxVersion: "TLSv1.3",
