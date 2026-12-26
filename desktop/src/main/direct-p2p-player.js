@@ -28,6 +28,31 @@ function createPlaybackWindow() {
   };
 }
 
+// A later range across a gap does not count towards playable time.
+function directReserve(ranges, position) {
+  for (let i = 0; i < ranges.length; i++) {
+    if (ranges.start(i) > position + 0.05) break;
+    if (ranges.end(i) > position) return ranges.end(i) - position;
+  }
+  return 0;
+}
+
+function createDirectBuffer() {
+  let target = 1.65;
+  let catchUp = false;
+  return (ahead, end) => {
+    if (end) {
+      target = 0;
+      catchUp = false;
+    } else if (ahead < 0.2 && !target) {
+      target = 2;
+    }
+    if (ahead >= target) target = 0;
+    catchUp = !end && ahead > (catchUp ? 2 : 3.2);
+    return { target, rate: catchUp ? 1.04 : 1 };
+  };
+}
+
 function createDirectPlayer(api, el) {
   const video = el("video"),
     status = el("movieState");
@@ -46,6 +71,7 @@ function createDirectPlayer(api, el) {
         }
       }
       video.pause();
+      video.playbackRate = 1;
       video.removeAttribute("src");
       video.load();
       if (old.url) URL.revokeObjectURL(old.url);
@@ -53,6 +79,7 @@ function createDirectPlayer(api, el) {
     video.muted = true;
     el("sound").textContent = "Включить звук";
     status.textContent = "";
+    el("reserve").textContent = "";
   }
   function fail(r) {
     if (run !== r) return;
@@ -88,6 +115,36 @@ function createDirectPlayer(api, el) {
       signal: r.events.signal,
     });
   }
+  function update(r) {
+    if (r !== run || !r.hasMedia || video.ended) return;
+    const ahead = directReserve(video.buffered, video.currentTime);
+    const { target, rate } = r.policy(ahead, r.end);
+    if (video.playbackRate !== rate) video.playbackRate = rate;
+    el("reserve").textContent =
+      "В запасе: " +
+      ahead.toFixed(1) +
+      " с" +
+      (video.videoWidth
+        ? " · " + video.videoWidth + " × " + video.videoHeight
+        : "");
+    if (target) {
+      if (r.playing) {
+        r.playing = false;
+        video.pause();
+      }
+      status.textContent = "Буферизация до " + target + " с…";
+    } else if (!r.playing && !r.blocked) {
+      r.playing = true;
+      const request = ++r.request;
+      void video.play().catch(() => {
+        if (run !== r || !r.playing || request !== r.request) return;
+        r.playing = false;
+        r.blocked = true;
+        el("sound").textContent = "Запустить со звуком";
+        status.textContent = "Браузер приостановил воспроизведение";
+      });
+    }
+  }
   api.onPart(async (id, seq, bytes) => {
     const r = run;
     if (!r || r.id !== id) return;
@@ -118,18 +175,13 @@ function createDirectPlayer(api, el) {
           if (run !== r) return;
         }
         r.history.trimmed(r.buffer.buffered, video.currentTime);
-        if (!r.started && r.buffer.buffered.length) {
-          r.started = true;
-          void video.play().catch(() => {
-            if (run === r)
-              status.textContent =
-                "Нажмите «Включить звук» для воспроизведения";
-          });
-        }
+        if (r.buffer.buffered.length) r.hasMedia = true;
       } else {
-        if (!r.started) throw Error();
+        if (!r.hasMedia) throw Error();
         r.source.endOfStream();
+        r.end = true;
       }
+      update(r);
       r.seq++;
       r.busy = false;
       if (!(await api.appended(id, seq))) fail(r);
@@ -138,10 +190,13 @@ function createDirectPlayer(api, el) {
     }
   });
   el("sound").onclick = () => {
-    video.muted = !video.muted;
+    video.muted = run?.blocked ? false : !video.muted;
     video.volume = Number(el("volume").value);
     el("sound").textContent = video.muted ? "Включить звук" : "Выключить звук";
-    if (video.src && !video.ended) void video.play().catch(() => {});
+    if (run) {
+      run.blocked = false;
+      update(run);
+    }
   };
   el("volume").oninput = () => {
     video.volume = Number(el("volume").value);
@@ -153,14 +208,21 @@ function createDirectPlayer(api, el) {
       clear();
       el("movie").hidden = !id;
       if (!id) return;
-      const r = (run = { id, seq: 0, events: new AbortController() });
+      const r = (run = {
+        id,
+        seq: 0,
+        events: new AbortController(),
+        policy: createDirectBuffer(),
+        request: 0,
+      });
       const options = { signal: r.events.signal };
+      for (const event of ["timeupdate", "waiting", "resize"])
+        video.addEventListener(event, () => update(r), options);
       video.addEventListener("error", () => fail(r), options);
       video.addEventListener(
         "playing",
         () => {
-          status.textContent =
-            "Прямой показ · " + video.videoWidth + " × " + video.videoHeight;
+          if (r.playing) status.textContent = "Прямой показ";
         },
         options,
       );
@@ -168,6 +230,7 @@ function createDirectPlayer(api, el) {
         "ended",
         () => {
           status.textContent = "Просмотр завершён";
+          el("reserve").textContent = "";
         },
         options,
       );

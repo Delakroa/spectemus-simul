@@ -9,7 +9,7 @@ function createDirectBroadcast(api, el) {
   const local = createLocalClip(el, publish);
   function release(r) {
     clearTimeout(r.startup);
-    clearInterval(r.timer);
+    clearTimeout(r.timer);
     clearTimeout(r.end);
     if (r.recorder?.state === "recording") r.recorder.stop();
     local.authorize(undefined);
@@ -26,7 +26,8 @@ function createDirectBroadcast(api, el) {
       old.parts.length = 0;
       release(old);
     }
-    ctx.clearRect(0, 0, 640, 360);
+    canvas.width = 640;
+    canvas.height = 360;
     canvas.hidden = true;
     el("sources").hidden = false;
     status.textContent = "";
@@ -63,15 +64,25 @@ function createDirectBroadcast(api, el) {
     r.busy = true;
     try {
       while (run === r && r.parts.length) {
-        const blob = r.parts.shift();
+        const { blob, slice, last } = r.parts.shift();
+        r.pending = slice;
+        slice.sentAt ??= performance.now();
         const bytes = new Uint8Array(await blob.arrayBuffer());
         if (run !== r) return;
         if (!(await api.sendPart(r.id, r.seq++, bytes))) throw Error();
         if (run !== r) return;
+        r.pending = undefined;
         r.queued -= bytes.length;
         r.sent += bytes.length;
+        if (last && bytes.length && r.quality && !r.finished) {
+          r.quality.sample({ ...slice, now: performance.now() });
+        }
+        const profile = r.quality?.profile;
+        const quality = profile
+          ? "Авто · " + profile.height + "p · до " + profile.fps + " кадр/с · "
+          : "";
         status.textContent = bytes.length
-          ? "Доставлено гостю: " + Math.ceil(r.sent / 1024) + " КиБ"
+          ? quality + "Доставлено гостю: " + Math.ceil(r.sent / 1024) + " КиБ"
           : "Видео доставлено полностью";
       }
     } catch {
@@ -86,20 +97,34 @@ function createDirectBroadcast(api, el) {
     if (r.queued + blob.size > 384 * 1024 || r.parts.length + pieces > 16)
       return fail(r);
     r.queued += blob.size;
-    if (blob.size === 0) r.parts.push(blob);
+    const slice = { size: blob.size, capturedAt: performance.now() };
+    if (blob.size && !r.finished)
+      r.quality?.produced(blob.size, slice.capturedAt);
+    if (blob.size === 0) r.parts.push({ blob, slice });
     for (let i = 0; i < blob.size; i += 49152)
-      r.parts.push(blob.slice(i, i + 49152));
+      r.parts.push({
+        blob: blob.slice(i, i + 49152),
+        slice,
+        last: i + 49152 >= blob.size,
+      });
     void drain(r);
   }
 
-  function drawVideo(video) {
+  function drawVideo(video, { width, height }) {
     if (video.seeking || video.readyState < 2) return;
-    const scale = Math.min(640 / video.videoWidth, 360 / video.videoHeight);
+    if (canvas.width !== width) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    const scale = Math.min(
+      width / video.videoWidth,
+      height / video.videoHeight,
+    );
     const w = video.videoWidth * scale,
       h = video.videoHeight * scale;
     ctx.fillStyle = "black";
-    ctx.fillRect(0, 0, 640, 360);
-    ctx.drawImage(video, (640 - w) / 2, (360 - h) / 2, w, h);
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(video, (width - w) / 2, (height - h) / 2, w, h);
   }
   async function publish(clip) {
     if (!id || run) return;
@@ -121,7 +146,13 @@ function createDirectBroadcast(api, el) {
         source.connect(r.audio.destination);
         await clip.video.play();
         if (run !== r) return;
-        drawVideo(clip.video);
+        r.quality = createDirectQuality(clip.video);
+        for (const event of ["seeking", "pause", "playing"]) {
+          clip.video.addEventListener(event, r.quality.reset, {
+            signal: clip.events.signal,
+          });
+        }
+        drawVideo(clip.video, r.quality.profile);
       } else {
         const tone = r.audio.createOscillator(),
           gain = r.audio.createGain();
@@ -131,7 +162,7 @@ function createDirectBroadcast(api, el) {
         tone.start();
         draw(0);
       }
-      r.stream = canvas.captureStream(15);
+      r.stream = canvas.captureStream(clip ? 24 : 15);
       r.stream.addTrack(dest.stream.getAudioTracks()[0]);
       const recorder = (r.recorder = new MediaRecorder(r.stream, {
         mimeType: "video/webm;codecs=vp8,opus",
@@ -163,10 +194,20 @@ function createDirectBroadcast(api, el) {
         clip.video.addEventListener("ended", finish, {
           signal: clip.events.signal,
         });
-      r.timer = setInterval(() => {
-        if (clip) drawVideo(clip.video);
-        else draw(Math.min(duration, performance.now() - start));
-      }, frameMs);
+      function tick() {
+        if (run !== r || r.finished) return;
+        if (clip) {
+          // Do not wait for a late ACK while encoding more HD frames behind it.
+          if (r.pending)
+            r.quality.stalled(r.pending.capturedAt, performance.now());
+          drawVideo(clip.video, r.quality.profile);
+        } else draw(Math.min(duration, performance.now() - start));
+        r.timer = setTimeout(
+          tick,
+          clip ? 1000 / r.quality.profile.fps : frameMs,
+        );
+      }
+      r.timer = setTimeout(tick, frameMs);
       if (!clip) r.end = setTimeout(finish, duration);
     } catch {
       fail(r);

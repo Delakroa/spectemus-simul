@@ -23,12 +23,15 @@ let stage = "start",
 const states = { host: [], guest: [] };
 const fileMode = process.argv.includes("--file");
 const long = fileMode && process.argv.includes("--long");
+const adaptive = fileMode && process.argv.includes("--adaptive");
 const videoMode = fileMode || process.argv.includes("--video");
 const counts = { bytes: 0, packets: 0, acks: 0 };
 
 async function smoke() {
   await app.whenReady();
-  const fixtures = fileMode && createClipFixtures(dir, long ? 145 : 30);
+  const fixtures =
+    fileMode && createClipFixtures(dir, long ? 145 : adaptive ? 68 : 30);
+  let constrained = false;
   network = await localNetwork();
   const page = await buildWire({ dir, local: network });
   let shortLease = false;
@@ -49,6 +52,12 @@ async function smoke() {
           if (role === "guest") {
             counts.bytes += bytes.length - 8;
             counts.packets++;
+            // A single packet can be in flight. Delay only the guest's data
+            // delivery; real MSE appends, ACKs and route checks still run.
+            if (constrained)
+              return wait(30 + (bytes.length * 8) / 225).then(() =>
+                options.receive(bytes),
+              );
           } else counts.acks++;
           return options.receive(bytes);
         },
@@ -196,6 +205,15 @@ async function smoke() {
     } else await button(host, "broadcast");
     await until(async () => (await stats()).frames > 5, 8000);
     stage = "video end";
+    if (adaptive) {
+      stage = "adaptive playback";
+      await show.adaptive(stats, (weak) => {
+        constrained = weak;
+      });
+      assert.equal(attempts, 2);
+      assert.equal(network.stats().sockets, 0);
+      stage = "video end";
+    }
     if (long) {
       assert(
         await js(
@@ -214,14 +232,14 @@ async function smoke() {
       }
       assert(counts.packets > 192 && counts.bytes > 3 * 1024 * 1024);
     }
-    await until(async () => (await stats()).ended, 20000);
+    await until(async () => (await stats()).ended, adaptive ? 36000 : 20000);
     const result = await stats();
     console.log("clip", JSON.stringify({ ...result, ...counts }));
     assert(
       result.frames > 60 &&
         result.time > 11 &&
-        result.width === 640 &&
-        result.height === 360 &&
+        result.width === (fileMode ? 1280 : 640) &&
+        result.height === (fileMode ? 720 : 360) &&
         result.audio > 0,
     );
     assert.equal(counts.packets, counts.acks);
@@ -237,6 +255,16 @@ async function smoke() {
       await show.released();
       await until(() => counts.packets === counts.acks);
       console.log("source ended", JSON.stringify(tail));
+      if (adaptive) {
+        stage = "shorter than startup reserve";
+        await restart();
+        await button(host, "allow");
+        await show.start("short");
+        await until(async () => (await stats()).ended, 6500);
+        const short = await stats();
+        assert(short.frames > 2 && short.time > 0.4 && short.time < 1.6);
+        console.log("short tail", JSON.stringify(short));
+      }
     }
     assert.equal(network.stats().sockets, 0);
     for (const action of ["cancel", "timeout", "route"]) {
