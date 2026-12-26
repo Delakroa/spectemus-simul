@@ -6,7 +6,6 @@ import {
   safeStorage,
   dialog,
 } from "electron";
-import { fileURLToPath } from "node:url";
 import {
   openP2pHostWindow,
   openP2pGuestWindow,
@@ -76,11 +75,17 @@ async function start() {
     stats.connect(bench?.noNetwork ?? openWire, options);
   wc.on("will-navigate", (event, url) => {
     event.preventDefault();
+    if (check)
+      console.log(
+        "Preview: role navigation, trusted source",
+        wc.getURL() === page.href,
+      );
     if (active || quitting || wc.getURL() !== page.href) return;
     const role = ["host", "guest"].find(
       (name) => new URL(name, page).href === url,
     );
     if (!role) return;
+    if (check) console.log("Preview: accepted role", role);
     stats.select(role);
     active =
       role === "guest"
@@ -111,7 +116,8 @@ async function start() {
       win.focus();
     }
   });
-  await chooser.loadFile(fileURLToPath(page));
+  // Load exactly the canonical file URL used in the navigation allowlist.
+  await chooser.loadURL(page.href);
   chooser.show();
   if (bench) {
     await bench.verify(chooser, () => active?.window, stats);

@@ -55,7 +55,7 @@ export function openDirectWindow({ mode, title, commands, createEntry }) {
   });
   window.once("closed", entry.dispose);
   void window
-    .loadFile(fileURLToPath(page))
+    .loadURL(page.href)
     .then(() => {
       if (!window.isDestroyed()) window.show();
     })

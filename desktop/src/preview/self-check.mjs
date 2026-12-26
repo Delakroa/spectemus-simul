@@ -44,6 +44,7 @@ export async function verify(chooser, current, stats) {
       true,
     );
     await until(() => current()?.isVisible());
+    console.log("Preview: role window visible", role);
     const win = current();
     const run = (script) => win.webContents.executeJavaScript(script, true);
     assert(await run("typeof require==='undefined' && !window.wire"));
@@ -51,7 +52,14 @@ export async function verify(chooser, current, stats) {
       assert(
         await run("!!window.spectemusP2pHost && !window.spectemusP2pGuest"),
       );
+      console.log("Preview: host bridge ready");
+      assert(
+        await run(
+          "window.spectemusP2pHost.snapshot().then(s => s?.phase === 'idle')",
+        ),
+      );
       await until(() => run("!!el('start').offsetWidth"));
+      console.log("Preview: creating invitation");
       await run("el('start').click()");
       console.log("Preview: offline invitation and QR");
       await until(() => run("!!el('qr').offsetWidth"));

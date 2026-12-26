@@ -43,6 +43,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir desktop preview:p2p:${{ matrix.platform }}
+        # A PR build otherwise skips even the local ad-hoc signature.
+        # No signing secrets; only the Preview target with mac.identity="-".
+        env:
+          CSC_FOR_PULL_REQUEST: ${{ matrix.platform == 'mac' && github.event_name == 'pull_request' }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
       - name: Проверить распакованное приложение и обе роли без внешних узлов
         run: pnpm --dir desktop test:p2p-preview
       - uses: actions/upload-artifact@v7

@@ -85,6 +85,8 @@ test("preview and ordinary desktop do not share startup, resources or output", (
   assert.equal(preview.extraMetadata.main, "src/preview/start.mjs");
   assert.equal(preview.extraMetadata.productName, preview.productName);
   assert.equal(preview.directories.output, "release/p2p");
+  assert.equal(preview.mac.identity, "-");
+  assert.equal(preview.win.signExecutable, false);
   assert(!preview.extraResources);
   assert(
     normal.build.mac.forceCodeSigning && normal.build.win.forceCodeSigning,
