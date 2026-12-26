@@ -62,10 +62,11 @@ function render(next) {
       c.phase === "ADMITTED" ? "Отключить гостя" : "Остановить поиск";
     el("issue").hidden = el("issue").hidden || c.phase === "PENDING";
   }
-  el("time").hidden = !state.inviteId;
-  const seconds = state.secondsLeft;
+  const watching = state.connection.phase === "ADMITTED";
+  el("time").hidden = !watching && !state.inviteId;
+  const seconds = watching ? state.roomSecondsLeft : state.secondsLeft;
   el("time").textContent =
-    "Действует ещё " +
+    (watching ? "До закрытия комнаты " : "Действует ещё ") +
     Math.floor(seconds / 60) +
     ":" +
     String(seconds % 60).padStart(2, "0");

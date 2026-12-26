@@ -1,3 +1,33 @@
+// Account for encoded input until Chromium reports that the corresponding
+// history is gone. Keep one second of overlap for partial WebM clusters.
+function createPlaybackWindow() {
+  const parts = [];
+  let retained = 0;
+  return {
+    reserve(bytes) {
+      if (retained + bytes > 3 * 1024 * 1024 || parts.length >= 192)
+        throw Error("BUFFER_LIMIT");
+      retained += bytes;
+    },
+    appended(bytes, ranges, position) {
+      const end = ranges.length ? ranges.end(ranges.length - 1) : 0;
+      if (!Number.isFinite(end) || end > position + 10)
+        throw Error("BUFFER_AHEAD");
+      parts.push({ bytes, end });
+      if (ranges.length && position - ranges.start(0) > 16)
+        return position - 10;
+      return 0;
+    },
+    trimmed(ranges, position) {
+      if (!ranges.length) return;
+      const start = ranges.start(0);
+      if (position - start > 20) throw Error("BUFFER_STALLED");
+      while (parts.length && parts[0].end + 1 < start)
+        retained -= parts.shift().bytes;
+    },
+  };
+}
+
 function createDirectPlayer(api, el) {
   const video = el("video"),
     status = el("movieState");
@@ -73,10 +103,21 @@ function createDirectPlayer(api, el) {
       if (!r.source) await start(r);
       if (run !== r) return;
       if (bytes.length) {
+        r.history.reserve(bytes.length);
         await once(r.buffer, "updateend", r, () =>
           r.buffer.appendBuffer(bytes),
         );
         if (run !== r) return;
+        const trim = r.history.appended(
+          bytes.length,
+          r.buffer.buffered,
+          video.currentTime,
+        );
+        if (trim > 0) {
+          await once(r.buffer, "updateend", r, () => r.buffer.remove(0, trim));
+          if (run !== r) return;
+        }
+        r.history.trimmed(r.buffer.buffered, video.currentTime);
         if (!r.started && r.buffer.buffered.length) {
           r.started = true;
           void video.play().catch(() => {
@@ -126,11 +167,12 @@ function createDirectPlayer(api, el) {
       video.addEventListener(
         "ended",
         () => {
-          status.textContent = "Ролик завершён";
+          status.textContent = "Просмотр завершён";
         },
         options,
       );
-      status.textContent = "Ждём запуска ролика у хоста";
+      r.history = createPlaybackWindow();
+      status.textContent = "Ждём запуска видео у хоста";
     },
   };
 }

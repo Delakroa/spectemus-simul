@@ -40,6 +40,10 @@ export function createP2pHostRoom({
       secondsLeft: current
         ? Math.max(0, current.info.expiresAt - Math.floor(now() / 1000))
         : 0,
+      roomSecondsLeft:
+        phase === "used"
+          ? Math.max(0, room.endsAt - Math.floor(now() / 1000))
+          : 0,
     });
   }
   function update(next) {
@@ -106,6 +110,7 @@ export function createP2pHostRoom({
       timer = setInterval(() => {
         refresh();
         if (current) update("ready");
+        else if (phase === "used") update("used");
       }, 1000);
       timer.unref();
     } catch {

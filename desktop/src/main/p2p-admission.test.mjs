@@ -8,6 +8,7 @@ import { createAdmission } from "./p2p-admission.mjs";
 import { createP2pHostRoom } from "./p2p-host-room.mjs";
 import { createGuestEntry, createHostEntry } from "./p2p-entry.mjs";
 import { liveBinding, prepareAdmission } from "./p2p-binding.mjs";
+import { ACK, packet } from "./p2p-video-packet.mjs";
 import { setImmediate as tick } from "node:timers/promises";
 
 test("a fast approval during request IPC waits for the next path check", async () => {
@@ -282,6 +283,66 @@ test("host revocation wins against a pending transport recheck", async (t) => {
   assert.throws(() => wire.exchange({ kind: "decision" }));
   assert.equal(host.snapshot().phase, "revoked");
 });
+test("admitted stream survives link expiry; host cancellation beats a late ACK", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  let link,
+    wire,
+    posts = 0;
+  const host = createHostEntry({
+    publish() {},
+    loadIdentity: createDirectHostIdentity,
+    writeClipboard: (text) => (link = text),
+    connect: (options) => {
+      wire = options;
+      return {
+        decide() {},
+        enableMedia() {},
+        post() {
+          posts++;
+        },
+        close() {},
+      };
+    },
+  });
+  t.after(host.dispose);
+  await host.start();
+  const { inviteId, hostFingerprint } = host.snapshot();
+  host.copy(inviteId);
+  host.wait(inviteId);
+  const b = binding();
+  const guest = createAdmission({
+    invite: parseP2pInvitation(link, {
+      expectedHostFingerprint: hostFingerprint,
+    }),
+    binding: b,
+    name: "Guest",
+  });
+  const hello = wire.exchange({ kind: "bind", binding: b });
+  wire.exchange({ kind: "frame", data: guest.receive(hello) });
+  host.decide(host.snapshot().connection.requestId, true);
+  const decision = wire.exchange({ kind: "decision" });
+  wire.exchange({ kind: "frame", data: guest.receive(decision) });
+  const { mediaId } = host.snapshot().connection;
+  const data = new Uint8Array([5]);
+  for (let i = 0; i < 22; i++) {
+    t.mock.timers.tick(30000);
+    const sent = host.sendPart(mediaId, i, data);
+    assert(wire.receive(packet(ACK, i)));
+    assert(await sent);
+  }
+  assert.throws(() => parseP2pInvitation(link, { expectedHostFingerprint }));
+  const remaining = host.snapshot().roomSecondsLeft;
+  assert(remaining >= 2938 && remaining <= 2940);
+  assert(wire.permit());
+  const pending = host.sendPart(mediaId, 22, data);
+  host.cancel();
+  assert(!wire.permit());
+  assert(!wire.receive(packet(ACK, 22)));
+  assert.equal(await pending, false);
+  assert.equal(host.sendPart(mediaId, 23, data), false);
+  assert.equal(posts, 23);
+});
+
 test("channel binding uses the actual selected DTLS certificates and matching ICE ports", () => {
   const stats = new Map([
     [

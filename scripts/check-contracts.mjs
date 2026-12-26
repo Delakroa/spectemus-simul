@@ -531,7 +531,8 @@ for (const [kind, seq, key] of [
   for (const [offset, value] of [
     [0, 0],
     [1, 1],
-    [2, 2],
+    [2, 3],
+    [2, 1],
     [3, 4],
     [4, 255],
   ]) {
@@ -541,6 +542,8 @@ for (const [kind, seq, key] of [
   }
 }
 assert.equal(video.MAX_PAYLOAD, 49152);
-assert.equal(video.MAX_CLIP, 3145728);
-assert.equal(video.MAX_PARTS, 192);
-console.log("[ok] P2P video v1 binary frames");
+assert.equal(video.WINDOW_BYTES, 3145728);
+assert.equal(video.WINDOW_PARTS, 192);
+assert.equal(video.WINDOW_MS, 30000);
+assert.equal(video.MAX_PARTS, 23040);
+console.log("[ok] P2P video v2 binary frames");

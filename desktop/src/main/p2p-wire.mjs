@@ -15,7 +15,7 @@ const preload = fileURLToPath(
 // This isolated, non-visible page is the only renderer with WebRTC access.
 // No UI IPC is registered here and no capability or signing key leaves main.
 export function openWire(
-  { config, exchange, onClose, env, permit, receive },
+  { config, exchange, onClose, env, permit, receive, lease },
   { page = pageFile, origins = network.SIGNAL, accessForSession } = {},
 ) {
   const window = new BrowserWindow({
@@ -42,13 +42,11 @@ export function openWire(
   function finish(reason) {
     if (closed) return;
     closed = true;
-    clearTimeout(timeout);
     access?.close();
     session.webRequest.onBeforeRequest(null);
     if (!window.isDestroyed()) window.destroy();
     onClose(reason);
   }
-  const timeout = setTimeout(() => finish("TIMEOUT"), 60000);
   const session = wc.session;
   try {
     wc.setWebRTCIPHandlingPolicy("default_public_and_private_interfaces");
@@ -71,14 +69,17 @@ export function openWire(
       cb({ cancel: !allow });
     });
     access = accessForSession
-      ? accessForSession(session)
-      : createRoutedProbeAccess(createProbeAccess, {
-          session,
-          network,
-          consent: true,
-          env,
-          expiresAt: Date.now() + 60000,
-        });
+      ? accessForSession(session, lease)
+      : createRoutedProbeAccess(
+          (options) => createProbeAccess({ ...options, lease }),
+          {
+            session,
+            network,
+            consent: true,
+            env,
+            expiresAt: lease.hardDeadline,
+          },
+        );
     if (!access) throw Error("DISABLED");
     const trusted = (e) =>
       !closed && e.senderFrame === wc.mainFrame && e.senderFrame?.url === url;

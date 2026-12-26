@@ -6,7 +6,9 @@ import {
   END,
   ACK,
   MAX_PAYLOAD,
-  MAX_CLIP,
+  WINDOW_BYTES,
+  WINDOW_MS,
+  WINDOW_PARTS,
   MAX_PARTS,
   readPacket,
   packet,
@@ -18,6 +20,7 @@ function setup(t, role = "host", overrides = {}) {
   const gate = createVideoGate({
     role,
     active: () => log.active,
+    progress: () => log.active,
     post: (frame) => log.posted.push(frame),
     deliver: (...args) => log.received.push(args),
     abort: () => log.aborts++,
@@ -28,7 +31,7 @@ function setup(t, role = "host", overrides = {}) {
 }
 test("binary format: reject malformed, oversized and control payloads", () => {
   const data = packet(DATA, 0, new Uint8Array([5, 6]));
-  assert.deepEqual([...data], [83, 86, 1, 1, 0, 0, 0, 0, 5, 6]);
+  assert.deepEqual([...data], [83, 86, 2, 1, 0, 0, 0, 0, 5, 6]);
   for (const bytes of [
     null,
     {},
@@ -37,6 +40,7 @@ test("binary format: reject malformed, oversized and control payloads", () => {
     new Uint8Array(MAX_PAYLOAD + 9),
     data.with(0, 2),
     data.with(2, 0),
+    data.with(2, 1),
     data.with(3, 4),
     data.with(3, ACK),
     data.with(3, END),
@@ -107,10 +111,10 @@ test("revocation releases pending work, stale ids and expired permissions fail c
   assert(!g.gate.appended(g.gate.id, 0));
   assert.equal(g.log.posted.length, 0);
 });
-test("no more than 3 MiB per guest decoder", (t) => {
+test("no more than 3 MiB per guest decoder in any 30s window", (t) => {
   const { gate, log } = setup(t, "guest");
   const bytes = new Uint8Array(MAX_PAYLOAD);
-  const limit = MAX_CLIP / MAX_PAYLOAD;
+  const limit = WINDOW_BYTES / MAX_PAYLOAD;
   for (let seq = 0; seq < limit; seq++) {
     assert(gate.receive(packet(DATA, seq, bytes)));
     assert(gate.appended(gate.id, seq));
@@ -119,6 +123,48 @@ test("no more than 3 MiB per guest decoder", (t) => {
   assert.equal(log.received.length, limit);
   assert.equal(log.aborts, 1);
 });
+test("only complete data receipts renew; stale callbacks and END cannot renew", async (t) => {
+  let host = 0,
+    guest = 0;
+  const h = setup(t, "host", { progress: () => ++host });
+  const g = setup(t, "guest", { progress: () => ++guest });
+  for (const [seq, bytes] of [
+    new Uint8Array([42]),
+    new Uint8Array(),
+  ].entries()) {
+    const pending = h.gate.send(h.gate.id, seq, bytes);
+    assert(g.gate.receive(h.log.posted.shift()));
+    assert(!g.gate.appended("wrong", seq));
+    assert.equal(guest, seq);
+    assert(g.gate.appended(g.gate.id, seq));
+    assert.equal(guest, 1);
+    assert.equal(host, seq);
+    assert(h.gate.receive(g.log.posted.shift()));
+    assert(await pending);
+    assert.equal(host, 1);
+  }
+});
+test("renewal refused during a pending append aborts before acknowledgment", (t) => {
+  const { gate, log } = setup(t, "guest", { progress: () => false });
+  assert(gate.receive(packet(DATA, 0, new Uint8Array([1]))));
+  assert(!gate.appended(gate.id, 0));
+  assert.equal(log.posted.length, 0);
+  assert.equal(log.aborts, 1);
+});
+test("a rolling window replenishes without resetting sequence or allowing bursts", (t) => {
+  let now = 0;
+  const { gate, log } = setup(t, "guest", { now: () => now });
+  for (let i = 0; i < WINDOW_PARTS + 1; i++) {
+    if (i === 1) now = 1;
+    if (i === WINDOW_PARTS) now = WINDOW_MS;
+    assert(gate.receive(packet(DATA, i, new Uint8Array([1]))));
+    assert(gate.appended(gate.id, i));
+    log.posted.shift();
+  }
+  assert(!gate.receive(packet(DATA, WINDOW_PARTS + 1, new Uint8Array([1]))));
+  assert.equal(log.aborts, 1);
+});
+
 test("a stalled acknowledgement closes and settles the sender", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { gate, log } = setup(t);

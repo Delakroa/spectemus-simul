@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createVideoGate } from "./p2p-video-gate.mjs";
+import { createViewingLease } from "./p2p-viewing-lease.mjs";
 import { createP2pHostRoom } from "./p2p-host-room.mjs";
 import { parseP2pInvitation, p2pDiscovery } from "./p2p-invite.mjs";
 import { createAdmission, validGuestName } from "./p2p-admission.mjs";
@@ -31,20 +32,23 @@ function controller({
     const old = current;
     current = undefined;
     connection = { phase: reason };
+    old?.lease.close();
     old?.media?.close();
     old?.wire?.close();
   }
   function start(config, bind) {
     if (disposed || current) return;
     const run = {};
-    const expires = Date.now() + 60000;
-    const ends = performance.now() + 60000;
+    run.lease = createViewingLease(() => {
+      if (current !== run) return;
+      stop("TIMEOUT");
+      notify();
+    });
     function active() {
       return (
         current === run &&
         connection.phase === "ADMITTED" &&
-        Date.now() < expires &&
-        performance.now() < ends &&
+        run.lease.active() &&
         roomOpen() &&
         current === run
       );
@@ -57,12 +61,13 @@ function controller({
       if (current !== run) return;
       const declined = connection.phase === "DECLINED";
       current = undefined;
+      run.lease.close();
       run.media?.close();
       connection = { phase: declined ? "DECLINED" : reason };
       notify();
     }
     function exchange(command) {
-      if (current !== run) throw Error("CLOSED");
+      if (current !== run || !run.lease.active()) throw Error("CLOSED");
       let reply;
       if (
         exact(command, ["kind", "binding"]) &&
@@ -94,6 +99,7 @@ function controller({
         run.media = createVideoGate({
           role: config.role,
           active,
+          progress: () => active() && run.lease.progress(),
           post: (frame) => run.wire.post(frame),
           deliver,
           abort: () => {
@@ -117,6 +123,7 @@ function controller({
     try {
       run.wire = connect({
         config,
+        lease: run.lease,
         env,
         onClose,
         exchange,
@@ -196,7 +203,7 @@ export function createHostEntry(options) {
     sendPart: session.send,
     failVideo: session.failVideo,
     snapshot() {
-      room.snapshot();
+      roomState = room.snapshot();
       return snapshot();
     },
     wait(id) {

@@ -239,6 +239,57 @@ test("a probe arriving before peer join waits for the selected path", async (t) 
   assert.equal(x.calls.at(-1), "INVALID_RESPONSE");
   assert.equal(x.sent.length, 1);
 });
+test("rechecking the same selected pair holds a frame until fresh success", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const report = stats();
+  const x = setup(t, { role: "guest", report: () => report });
+  await x.join();
+  report.get("chosen").state = "in-progress";
+  const request = x.dc.onmessage({ data: probe });
+  await tick();
+  assert.equal(x.sent.length, 0);
+  t.mock.timers.tick(150);
+  await tick();
+  assert.equal(x.sent.length, 0);
+  report.get("chosen").state = "succeeded";
+  t.mock.timers.tick(150);
+  await request;
+  assert.equal(x.sent.length, 1);
+  assert.equal(x.calls.at(-1), "DIRECT");
+});
+test("persistent ICE recheck, another endpoint or a route change cannot release the held frame", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const reason of ["timeout", "endpoint", "route", "relay"]) {
+    const report = stats();
+    const x = setup(t, { role: "guest", report: () => report });
+    await x.join();
+    report.get("chosen").state = "in-progress";
+    const request = x.dc.onmessage({ data: probe });
+    await tick();
+    if (reason === "route")
+      x.ice.dispatchEvent(new Event("selectedcandidatepairchange"));
+    if (reason === "endpoint") {
+      report.set("other", { ...report.get("b") });
+      report.get("chosen").remoteCandidateId = "other";
+      report.get("chosen").state = "succeeded";
+    }
+    if (reason === "relay") {
+      report.get("b").candidateType = "relay";
+      report.get("chosen").state = "succeeded";
+    }
+    for (let i = 0; i < 4; i++) {
+      t.mock.timers.tick(150);
+      await tick();
+    }
+    await request;
+    assert.equal(
+      x.calls.at(-1),
+      reason === "route" ? "ROUTE_CHANGED" : "NOT_DIRECT",
+    );
+    assert.equal(x.sent.length, 0);
+  }
+});
+
 test("no application messages on a relayed or unknown route", async (t) => {
   for (const options of [
     { direct: false },

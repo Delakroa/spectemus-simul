@@ -96,7 +96,7 @@ function createLocalClip(el, publish) {
           video.videoWidth +
           " × " +
           video.videoHeight +
-          " · Только у вас. Выберите начало фрагмента.";
+          " · Только у вас. Выберите начало показа.";
         seek.max = video.duration;
         position();
       },
@@ -143,7 +143,7 @@ function createLocalClip(el, publish) {
       return;
     clip.live = true;
     clip.video.hidden = true;
-    hint.textContent = "Идёт показ · Пауза не продлевает время";
+    hint.textContent = "Идёт показ · Пауза не продлевает срок комнаты";
     share.hidden = true;
     pause.hidden = false;
     pause.disabled = true;

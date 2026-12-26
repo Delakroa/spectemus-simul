@@ -10,6 +10,7 @@ export function createProbeAccess({
   expiresAt,
   observeRoute,
   now = Date.now,
+  lease,
 }) {
   if (
     env.SPECTEMUS_P2P_PROBE !== "1" ||
@@ -20,16 +21,20 @@ export function createProbeAccess({
   )
     return null;
 
-  // One short-lived check. A lost route or cancelled check cannot be revived
-  // by a late network lookup. A retry requires a fresh decision in main.
-  const deadline = Math.min(now() + 60_000, expiresAt);
+  // The wire sees only the immutable outer bound. The shorter admission
+  // deadline is enforced in main, including across asynchronous lookups.
+  const deadline = Math.min(
+    lease ? lease.hardDeadline : now() + 60_000,
+    expiresAt,
+  );
+  const expired = () => now() >= deadline || (lease && !lease.active());
   let initial,
     closed = false;
   function close() {
     closed = true;
   }
   async function check(peerAddress) {
-    if (closed || now() >= deadline) {
+    if (closed || expired()) {
       close();
       return null;
     }
@@ -37,7 +42,7 @@ export function createProbeAccess({
       const current = await observeRoute(peerAddress);
       if (
         closed ||
-        now() >= deadline ||
+        expired() ||
         !current ||
         current.verified !== true ||
         typeof current.vpn !== "boolean" ||

@@ -4,6 +4,8 @@ import { liveBinding, prepareAdmission } from "./p2p-binding.mjs";
 import {
   localCandidateAllowed,
   selectedPath,
+  recheckingPath,
+  samePath,
   runProbe,
 } from "./p2p-channel.mjs";
 
@@ -104,7 +106,7 @@ export function startProbe({
       peers.has(pc)
     );
   }
-  async function verify() {
+  async function verify(rechecks = 0) {
     if (closed) return false;
     try {
       let stats = await pc.getStats();
@@ -144,9 +146,20 @@ export function startProbe({
         stop("LINK_LOST");
         return false;
       }
+      // ICE can briefly recheck its selected pair. Hold this operation and
+      // repeat all checks. No send, delivery or renewal on "in-progress".
+      if (
+        !next &&
+        rechecks < 4 &&
+        connectedPeer() &&
+        recheckingPath(stats, lease.addresses, path)
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return verify(rechecks + 1);
+      }
       if (
         !next ||
-        (path && path.id !== next.id) ||
+        (path && !samePath(path, next)) ||
         !connectedPeer() ||
         Date.now() >= lease.deadline
       ) {
@@ -316,7 +329,7 @@ export function startProbe({
 
     room = joinRoom(
       {
-        appId: admission ? "spectemus-p2p-video-v1" : "spectemus-p2p-probe-v1",
+        appId: admission ? "spectemus-p2p-video-v2" : "spectemus-p2p-probe-v1",
         identity: "none",
         maxUsers: 2,
         maxReceiveBytes: 65536,

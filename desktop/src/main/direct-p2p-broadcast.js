@@ -72,7 +72,7 @@ function createDirectBroadcast(api, el) {
         r.sent += bytes.length;
         status.textContent = bytes.length
           ? "Доставлено гостю: " + Math.ceil(r.sent / 1024) + " КиБ"
-          : "Фрагмент доставлен полностью";
+          : "Видео доставлено полностью";
       }
     } catch {
       fail(r);
@@ -137,6 +137,7 @@ function createDirectBroadcast(api, el) {
         mimeType: "video/webm;codecs=vp8,opus",
         videoBitsPerSecond: 480000,
         audioBitsPerSecond: 48000,
+        videoKeyFrameIntervalDuration: 2000,
       }));
 
       recorder.ondataavailable = ({ data }) => {
@@ -166,7 +167,7 @@ function createDirectBroadcast(api, el) {
         if (clip) drawVideo(clip.video);
         else draw(Math.min(duration, performance.now() - start));
       }, frameMs);
-      r.end = setTimeout(finish, duration);
+      if (!clip) r.end = setTimeout(finish, duration);
     } catch {
       fail(r);
     }
