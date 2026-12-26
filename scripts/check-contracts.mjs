@@ -515,3 +515,32 @@ for (const [i, extra] of [
 ])
   assert.equal(admission({ ...frames[i], ...extra }), false);
 console.log("[ok] P2P admission v1");
+
+const video = await import("../desktop/src/main/p2p-video-packet.mjs");
+const binary = await readJson("examples/direct/p2p-video.json");
+for (const [kind, seq, key] of [
+  [video.DATA, 0, "data"],
+  [video.END, 1, "end"],
+  [video.ACK, 0, "ack"],
+]) {
+  const bytes = Uint8Array.from(binary[key]);
+  const frame = video.readPacket(bytes);
+  assert.equal(frame.kind, kind);
+  assert.equal(frame.seq, seq);
+  assert.deepEqual(video.packet(kind, seq, frame.payload), bytes);
+  for (const [offset, value] of [
+    [0, 0],
+    [1, 1],
+    [2, 2],
+    [3, 4],
+    [4, 255],
+  ]) {
+    const invalid = bytes.slice();
+    invalid[offset] = value;
+    assert.equal(video.readPacket(invalid), null);
+  }
+}
+assert.equal(video.MAX_PAYLOAD, 49152);
+assert.equal(video.MAX_CLIP, 3145728);
+assert.equal(video.MAX_PARTS, 192);
+console.log("[ok] P2P video v1 binary frames");

@@ -1,5 +1,8 @@
 const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("spectemusP2pHost", {
+  sendPart: (id, seq, data) =>
+    ipcRenderer.invoke("direct-p2p-host:sendPart", id, seq, data),
+  failVideo: (id) => ipcRenderer.invoke("direct-p2p-host:failVideo", id),
   snapshot: () => ipcRenderer.invoke("direct-p2p-host:snapshot"),
   start: () => ipcRenderer.invoke("direct-p2p-host:start"),
   issue: (id) => ipcRenderer.invoke("direct-p2p-host:issue", id),

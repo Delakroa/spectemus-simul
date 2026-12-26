@@ -4,12 +4,13 @@
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'"
     />
     <title>Spectemus Simul · Вход гостя</title>
     <link rel="stylesheet" href="direct-guest.css" />
     <link rel="stylesheet" href="direct-p2p-host.css" />
     <script defer src="direct-p2p-status.js"></script>
+    <script defer src="direct-p2p-player.js"></script>
     <script defer src="direct-p2p-guest-view.js"></script>
   </head>
   <body>
@@ -17,7 +18,10 @@
       <header>
         <p class="eyebrow">SPECTEMUS SIMUL · ГОСТЬ · ЭКСПЕРИМЕНТ</p>
         <h1>Вход по приглашению</h1>
-        <p>Проверка допуска на одну минуту. Фильм пока не передаётся.</p>
+        <p>
+          Проверка связи на минуту. После допуска хост может показать тестовый
+          ролик.
+        </p>
       </header>
       <section>
         <h2 role="status" id="status">Приглашение хоста</h2>
@@ -52,6 +56,22 @@
           <button id="confirm">Отпечаток совпадает · Запросить вход</button>
         </div>
         <p id="compare" hidden></p>
+        <div id="movie" hidden>
+          <video id="video" muted playsinline disablepictureinpicture></video>
+          <p role="status" id="movieState"></p>
+          <div class="actions">
+            <button id="sound" class="secondary">Включить звук</button>
+            <input
+              id="volume"
+              aria-label="Громкость"
+              type="range"
+              min="0"
+              max="1"
+              value=".4"
+              step=".05"
+            />
+          </div>
+        </div>
         <button id="stop" class="secondary" hidden>Вернуться</button>
       </section>
     </main>

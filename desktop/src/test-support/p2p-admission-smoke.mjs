@@ -20,11 +20,14 @@ app.on("window-all-closed", () => {});
 let stage = "start",
   network;
 const states = { host: [], guest: [] };
+const videoMode = process.argv.includes("--video");
+const counts = { bytes: 0, packets: 0, acks: 0 };
 
 async function smoke() {
   await app.whenReady();
   network = await localNetwork();
   const page = await buildWire({ dir, local: network });
+  let shortLease = false;
   let link,
     stable = true,
     attempts = 0;
@@ -38,6 +41,13 @@ async function smoke() {
     return openWire(
       {
         ...options,
+        receive: (bytes) => {
+          if (role === "guest") {
+            counts.bytes += bytes.length - 8;
+            counts.packets++;
+          } else counts.acks++;
+          return options.receive(bytes);
+        },
         onClose: (reason) => {
           states[role].push(reason);
           options.onClose(reason);
@@ -50,7 +60,8 @@ async function smoke() {
           createProbeAccess({
             env,
             consent: true,
-            expiresAt: Date.now() + 60_000,
+            expiresAt:
+              Date.now() + (shortLease && role === "guest" ? 6000 : 60000),
             observeRoute: () => ({
               verified: true,
               signature: stable || role === "host" ? "bench" : "changed",
@@ -142,11 +153,80 @@ async function smoke() {
   await button(host, "start");
   await meet();
   stage = "approve";
+  assert.equal(counts.bytes, 0);
+  assert(await js(host, "!document.getElementById('broadcast').offsetWidth"));
+  assert(
+    await js(
+      host,
+      "spectemusP2pHost.sendPart('wrong',0,new Uint8Array([0])).then(v=>v===false)",
+    ),
+  );
   await button(host, "allow");
   await until(
     async () =>
       (await state(host)) === "ADMITTED" && (await state(guest)) === "ADMITTED",
   );
+  if (videoMode) {
+    stage = "first video";
+    const stats = () =>
+      js(
+        guest,
+        `(()=>{
+      const v=document.getElementById("video");
+      return {time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,
+        width:v.videoWidth,height:v.videoHeight,audio:v.webkitAudioDecodedByteCount,ended:v.ended};
+    })()`,
+      );
+    await button(host, "broadcast");
+    await until(async () => (await stats()).frames > 5, 8000);
+    stage = "video end";
+    await until(async () => (await stats()).ended, 20000);
+    const result = await stats();
+    console.log("clip", JSON.stringify({ ...result, ...counts }));
+    assert(
+      result.frames > 60 &&
+        result.time > 11 &&
+        result.width === 640 &&
+        result.height === 360 &&
+        result.audio > 0,
+    );
+    assert.equal(counts.packets, counts.acks);
+    assert.equal(network.stats().sockets, 0);
+    for (const action of ["cancel", "timeout", "route"]) {
+      shortLease = action === "timeout";
+      stage = "restart " + action;
+      await restart();
+      await button(host, "allow");
+      await button(host, "broadcast");
+      await until(async () => (await stats()).time > 1, 8500);
+      stage = "interrupt " + action;
+      if (action === "route") stable = false;
+      else if (action === "cancel") await button(host, "cancel");
+      await until(async () => {
+        const [h, g] = await Promise.all([state(host), state(guest)]);
+        if (action === "timeout")
+          return g === "DENIED" && ["LINK_LOST", "NOT_DIRECT"].includes(h);
+        return action === "route"
+          ? g === "ROUTE_CHANGED" && ["LINK_LOST", "NOT_DIRECT"].includes(h)
+          : h === "OFF" && ["LINK_LOST", "NOT_DIRECT"].includes(g);
+      }, 7500);
+      await until(
+        async () =>
+          (await js(
+            guest,
+            "!document.getElementById('video').getAttribute('src') && document.getElementById('movie').hidden",
+          )) &&
+          (await js(host, "document.getElementById('previewVideo').hidden")),
+      );
+      const after = counts.bytes;
+      await wait(850);
+      assert.equal(counts.bytes, after);
+      assert.equal(network.stats().sockets, 0);
+      console.log("stopped", action);
+    }
+    console.log("PASS", JSON.stringify({ states, ...network.stats() }));
+    return;
+  }
   stage = "route change";
   stable = false;
   await until(
@@ -204,7 +284,7 @@ async function run() {
       "FAIL",
       stage,
       e.name,
-      JSON.stringify({ states, ...network?.stats() }),
+      JSON.stringify({ states, counts, ...network?.stats() }),
     );
   } finally {
     for (const win of BrowserWindow.getAllWindows())

@@ -35,7 +35,10 @@ export function openDirectWindow({ mode, title, commands, createEntry }) {
     "will-attach-webview",
   ])
     contents.on(event, (ev) => ev.preventDefault());
-  const entry = createEntry((state) => contents.send(`${prefix}:state`, state));
+  const entry = createEntry(
+    (state) => contents.send(`${prefix}:state`, state),
+    (id, seq, data) => contents.send(`${prefix}:part`, id, seq, data),
+  );
   for (const [command, length] of commands) {
     contents.ipc.handle(`${prefix}:${command}`, (event, ...args) => {
       if (

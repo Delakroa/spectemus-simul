@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createVideoGate } from "./p2p-video-gate.mjs";
 import { createP2pHostRoom } from "./p2p-host-room.mjs";
 import { parseP2pInvitation, p2pDiscovery } from "./p2p-invite.mjs";
 import { createAdmission, validGuestName } from "./p2p-admission.mjs";
@@ -6,7 +7,14 @@ import { exact } from "./direct-guest-protocol.mjs";
 
 // A wire belongs to one attempt. Late callbacks (including an old click on
 // "Approve") must not approve or tear down its successor.
-function controller({ env, connect, publish, snapshot }) {
+function controller({
+  env,
+  connect,
+  publish,
+  snapshot,
+  deliver,
+  roomOpen = () => true,
+}) {
   let current,
     connection = { phase: "OFF" },
     disposed = false;
@@ -23,11 +31,24 @@ function controller({ env, connect, publish, snapshot }) {
     const old = current;
     current = undefined;
     connection = { phase: reason };
+    old?.media?.close();
     old?.wire?.close();
   }
   function start(config, bind) {
     if (disposed || current) return;
     const run = {};
+    const expires = Date.now() + 60000;
+    const ends = performance.now() + 60000;
+    function active() {
+      return (
+        current === run &&
+        connection.phase === "ADMITTED" &&
+        Date.now() < expires &&
+        performance.now() < ends &&
+        roomOpen() &&
+        current === run
+      );
+    }
     current = run;
     connection = { phase: "SEARCHING" };
     notify();
@@ -36,6 +57,7 @@ function controller({ env, connect, publish, snapshot }) {
       if (current !== run) return;
       const declined = connection.phase === "DECLINED";
       current = undefined;
+      run.media?.close();
       connection = { phase: declined ? "DECLINED" : reason };
       notify();
     }
@@ -67,6 +89,23 @@ function controller({ env, connect, publish, snapshot }) {
       } else throw Error("DENIED");
       if (current !== run) throw Error("CLOSED");
       connection = run.auth.snapshot();
+      if (connection.phase === "ADMITTED") {
+        if (!active()) throw Error("EXPIRED");
+        run.media = createVideoGate({
+          role: config.role,
+          active,
+          post: (frame) => run.wire.post(frame),
+          deliver,
+          abort: () => {
+            if (current === run) {
+              stop("MEDIA_FAILED");
+              notify();
+            }
+          },
+        });
+        connection = { ...connection, mediaId: run.media.id };
+        run.wire.enableMedia();
+      }
       notify();
       if (current !== run) throw Error("CLOSED");
       if (connection.phase === "DECLINED" && config.role === "host")
@@ -76,7 +115,14 @@ function controller({ env, connect, publish, snapshot }) {
       return reply;
     }
     try {
-      run.wire = connect({ config, env, onClose, exchange });
+      run.wire = connect({
+        config,
+        env,
+        onClose,
+        exchange,
+        permit: () => active() && !!run.media,
+        receive: (frame) => active() && run.media?.receive(frame) === true,
+      });
       if (current !== run) run.wire.close();
     } catch {
       onClose("DENIED");
@@ -84,6 +130,14 @@ function controller({ env, connect, publish, snapshot }) {
   }
   return {
     active: () => !!current,
+    send: (...args) => current?.media?.send(...args) ?? false,
+    appended: (...args) => current?.media?.appended(...args) ?? false,
+    failVideo(id) {
+      if (current?.media && id === current.media.id) {
+        stop("MEDIA_FAILED");
+        notify();
+      }
+    },
     state: () => connection,
     start,
     stop,
@@ -112,7 +166,11 @@ export function createHostEntry(options) {
   function snapshot() {
     return { ...roomState, connection: session.state() };
   }
-  const session = controller({ ...options, snapshot });
+  const session = controller({
+    ...options,
+    snapshot,
+    roomOpen: () => room.snapshot().phase === "used",
+  });
   const room = createP2pHostRoom({
     ...options,
     publish: (next) => {
@@ -135,6 +193,8 @@ export function createHostEntry(options) {
     qr: room.qr,
     stop: room.stop,
     decide: session.decide,
+    sendPart: session.send,
+    failVideo: session.failVideo,
     snapshot() {
       room.snapshot();
       return snapshot();
@@ -181,6 +241,8 @@ export function createGuestEntry(options) {
   }
   return {
     snapshot,
+    appended: session.appended,
+    failVideo: session.failVideo,
     preview(link, name) {
       if (disposed || session.active()) return;
       if (!validGuestName(name)) return reset("badName");
