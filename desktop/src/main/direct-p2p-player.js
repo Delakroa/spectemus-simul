@@ -53,6 +53,31 @@ function createDirectBuffer() {
   };
 }
 
+// MSE time is continuous even while the host pauses or seeks its file.
+// Only frames submitted for presentation can advance the recovery watermark.
+function createDisplayedParts() {
+  const pending = [];
+  let presented = -1,
+    lastEnd = 0,
+    count = 0;
+  return {
+    frame(time) {
+      if (Number.isFinite(time) && time > presented) presented = time;
+    },
+    appended(seq, ranges) {
+      const end = ranges.length ? ranges.end(ranges.length - 1) : 0;
+      if (Number.isFinite(end) && end > lastEnd) {
+        lastEnd = end;
+        pending.push({ end, count: seq + 1 });
+        if (pending.length > 192) pending.shift();
+      }
+      while (pending.length && pending[0].end <= presented)
+        count = pending.shift().count;
+      return count;
+    },
+  };
+}
+
 function createDirectPlayer(api, el) {
   const video = el("video"),
     status = el("movieState");
@@ -70,6 +95,8 @@ function createDirectPlayer(api, el) {
     const old = run;
     run = undefined;
     if (old) {
+      if (old.callback !== undefined)
+        video.cancelVideoFrameCallback(old.callback);
       old.events.abort();
       if (old.source?.readyState === "open" && old.buffer?.updating) {
         try {
@@ -121,6 +148,13 @@ function createDirectPlayer(api, el) {
     });
     if (run !== r) return;
     r.buffer = source.addSourceBuffer(mime);
+    function presented(_now, metadata) {
+      if (r !== run) return;
+      r.displayed.frame(metadata.mediaTime);
+      r.callback = video.requestVideoFrameCallback(presented);
+    }
+    if (video.requestVideoFrameCallback)
+      r.callback = video.requestVideoFrameCallback(presented);
     r.buffer.addEventListener("error", () => fail(r), {
       signal: r.events.signal,
     });
@@ -194,7 +228,8 @@ function createDirectPlayer(api, el) {
       update(r);
       r.seq++;
       r.busy = false;
-      if (!(await api.appended(id, seq))) fail(r);
+      if (bytes.length) r.count = r.displayed.appended(seq, r.buffer.buffered);
+      if (!(await api.appended(id, seq, r.count))) fail(r);
     } catch {
       fail(r);
     }
@@ -259,6 +294,8 @@ function createDirectPlayer(api, el) {
         seq: 0,
         events: new AbortController(),
         policy: createDirectBuffer(),
+        displayed: createDisplayedParts(),
+        count: 0,
         request: 0,
       });
       const options = { signal: r.events.signal };

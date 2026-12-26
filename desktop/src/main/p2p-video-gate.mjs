@@ -8,6 +8,7 @@ import {
   WINDOW_PARTS,
   MAX_PARTS,
   packet,
+  receipt,
   readPacket,
 } from "./p2p-video-packet.mjs";
 
@@ -51,6 +52,7 @@ export function createVideoGate({
   const host = role === "host",
     id = randomUUID();
   let seq = 0,
+    displayed = 0,
     pending,
     closed = false,
     ended = false;
@@ -80,13 +82,15 @@ export function createVideoGate({
     };
     pending.timer.unref();
   }
-  function complete() {
+  function complete(count) {
+    if (count < displayed || (pending.last && count > seq)) return fail();
+    displayed = count;
     // Neither control traffic nor unsent/unacknowledged chunks extend access.
     if (!pending.last && !progress()) return fail();
     clearTimeout(pending.timer);
     ended = pending.last;
     seq++;
-    pending.resolve?.(true);
+    pending.resolve?.({ displayed });
     pending = undefined;
     return true;
   }
@@ -116,7 +120,7 @@ export function createVideoGate({
       if (!part || part.seq !== seq) return fail();
       if (host) {
         if (!pending || part.kind !== ACK) return fail();
-        return complete();
+        return complete(part.displayed);
       } else {
         if (pending || part.kind === ACK || !budget(part.payload.length))
           return fail();
@@ -129,12 +133,12 @@ export function createVideoGate({
       }
       return true;
     },
-    appended(grant, index) {
+    appended(grant, index, count = 0) {
       if (host || id !== grant || !permitted() || !pending || seq !== index)
         return false;
       try {
-        const frame = packet(ACK, seq);
-        if (!complete()) return false;
+        const frame = receipt(seq, count);
+        if (!complete(count)) return false;
         post(frame);
         return true;
       } catch {

@@ -1,3 +1,37 @@
+// Only the host knows file positions. A receipt refers to an ordered prefix
+// of the stream, never to an arbitrary file time supplied by the guest.
+function createDirectCheckpoints(initial) {
+  const pending = [];
+  let position = initial,
+    start = initial,
+    epoch = 0;
+  return {
+    get position() {
+      return position;
+    },
+    seek(target) {
+      pending.length = 0;
+      position = start = target;
+      epoch++;
+    },
+    capture(end) {
+      const mark = { epoch, start };
+      start = end;
+      return mark;
+    },
+    acknowledge(count, sent, mark) {
+      // Only a complete recorder slice is a checkpoint. Start a little
+      // earlier rather than losing frames still being flushed by the encoder.
+      if (mark && mark.epoch === epoch) {
+        pending.push({ sent, start: mark.start });
+        if (pending.length > 192) pending.shift();
+      }
+      while (pending.length && pending[0].sent <= count)
+        position = pending.shift().start;
+    },
+  };
+}
+
 // Both sources share one bounded encoder, queue and grant. No device capture.
 function createDirectBroadcast(api, el) {
   const canvas = el("previewVideo"),
@@ -74,13 +108,18 @@ function createDirectBroadcast(api, el) {
         slice.sentAt ??= performance.now();
         const bytes = new Uint8Array(await blob.arrayBuffer());
         if (run !== r) return;
-        if (!(await api.sendPart(r.id, r.seq++, bytes))) throw Error();
+        const receipt = await api.sendPart(r.id, r.seq++, bytes);
+        if (!receipt) throw Error();
         if (run !== r) return;
+        r.checkpoints?.acknowledge(
+          receipt.displayed,
+          r.seq,
+          last && slice.mark,
+        );
         r.pending = undefined;
         r.queued -= bytes.length;
         r.sent += bytes.length;
         if (last && bytes.length && r.quality && !r.finished) {
-          if (slice.seek === r.seek) r.position = slice.position;
           r.quality.sample({ ...slice, now: performance.now() });
         }
         const profile = r.quality?.profile;
@@ -106,8 +145,7 @@ function createDirectBroadcast(api, el) {
     const slice = {
       size: blob.size,
       capturedAt: performance.now(),
-      seek: r.seek,
-      position: r.clip?.video.currentTime,
+      mark: r.checkpoints?.capture(r.clip.video.currentTime),
     };
     if (blob.size && !r.finished)
       r.quality?.produced(blob.size, slice.capturedAt);
@@ -146,7 +184,6 @@ function createDirectBroadcast(api, el) {
       parts: [],
       queued: 0,
       clip,
-      seek: 0,
       events: new AbortController(),
     });
     el("sources").hidden = true;
@@ -172,7 +209,7 @@ function createDirectBroadcast(api, el) {
           source.connect(dest);
           source.connect(r.audio.destination);
         }
-        r.position = clip.video.currentTime;
+        r.checkpoints = createDirectCheckpoints(clip.video.currentTime);
         if (!previous?.paused) await clip.video.play();
         if (run !== r) return;
         el("pause").textContent = previous?.paused ? "Продолжить" : "Пауза";
@@ -180,8 +217,7 @@ function createDirectBroadcast(api, el) {
         clip.video.addEventListener(
           "seeking",
           () => {
-            r.seek++;
-            r.position = clip.video.currentTime;
+            r.checkpoints.seek(clip.video.currentTime);
           },
           { signal: r.events.signal },
         );
@@ -269,8 +305,12 @@ function createDirectBroadcast(api, el) {
         stopEncoder(old);
         old.parts.length = 0;
         video.pause();
-        if (!old.paused && !video.seeking && Number.isFinite(old.position))
-          video.currentTime = old.position;
+        if (
+          !old.paused &&
+          !video.seeking &&
+          Number.isFinite(old.checkpoints.position)
+        )
+          video.currentTime = old.checkpoints.position;
         el("pause").disabled = el("seek").disabled = true;
         status.textContent = "Пауза до восстановления связи";
         return;

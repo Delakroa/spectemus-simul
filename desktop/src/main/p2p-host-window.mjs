@@ -14,7 +14,7 @@ export function openP2pGuestWindow({ env, connect = openWire } = {}) {
     commands: [
       ["snapshot", 0],
       ["preview", 2],
-      ["appended", 2],
+      ["appended", 3],
       ["failVideo", 1],
       ["confirm", 2],
       ["stop", 0],
