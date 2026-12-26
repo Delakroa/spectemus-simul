@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spectemus-simul.invalid/contracts/schemas/p2p-probe.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "type", "nonce"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "type": { "enum": ["probe", "ack"] },
+    "nonce": {
+      "type": "string",
+      "minLength": 32,
+      "maxLength": 32,
+      "pattern": "^[0-9a-f]{32}$"
+    }
+  }
+}

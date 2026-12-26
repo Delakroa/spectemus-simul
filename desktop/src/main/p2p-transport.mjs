@@ -1,0 +1,278 @@
+import { SIGNAL, STUN } from "./p2p-network.mjs";
+import {
+  localCandidateAllowed,
+  selectedPath,
+  runProbe,
+} from "./p2p-channel.mjs";
+
+const MAX_SEARCH_MS = 45_000;
+const loadNostr = () => import("trystero");
+
+export const probeMessages = Object.freeze({
+  DISABLED: "Проверка прямого подключения выключена.",
+  DENIED: "Проверка недоступна или срок разрешения истёк.",
+  SEARCHING: "Ищем второй компьютер…",
+  CHECKING: "Проверяем прямое соединение…",
+  DIRECT: "Прямой обмен подтверждён. Файл не передаётся.",
+  ROUTE_CHANGED: "Маршрут изменился. Передача остановлена.",
+  NOT_DIRECT: "Прямой путь не подтверждён. Передача остановлена.",
+  NO_PATH: "Не удалось установить прямое соединение. Повторите проверку.",
+  LINK_LOST: "Связь прервалась. Повторите проверку.",
+  INVALID_RESPONSE: "Второй компьютер не подтвердил проверку.",
+  CLOSED: "Проверка завершена.",
+});
+
+// Browser-side transport. The owner supplies a revocable main-process
+// permission, never raw filesystem access, arbitrary SDP, URLs or media.
+export function startProbe({
+  access,
+  role,
+  roomId,
+  password,
+  onState,
+  loadRoom = loadNostr,
+  PeerConnection = globalThis.RTCPeerConnection,
+}) {
+  const peers = new Set();
+  const pendingChannels = new WeakMap();
+  let room, pc, peerId, channel, path, lease, connectivity;
+  let closed = false,
+    search,
+    expiry,
+    monitor,
+    checking = false;
+  function report(code) {
+    try {
+      onState({ code, message: probeMessages[code] });
+    } catch {}
+  }
+  function stop(code) {
+    if (closed) return;
+    closed = true;
+    clearTimeout(search);
+    clearTimeout(expiry);
+    clearInterval(monitor);
+    try {
+      connectivity?.("offline");
+    } catch {}
+    for (const resource of [access, channel, ...peers]) {
+      try {
+        resource?.close();
+      } catch {}
+    }
+    peers.clear();
+    try {
+      Promise.resolve(room?.leave()).catch(() => {});
+    } catch {}
+    report(code);
+  }
+
+  const checkAccess = async () => {
+    const current = await access.check();
+    if (closed) return false;
+    if (
+      !current ||
+      !Number.isSafeInteger(current.deadline) ||
+      current.deadline <= Date.now() ||
+      !Array.isArray(current.addresses) ||
+      !current.addresses.length ||
+      (lease &&
+        (lease.deadline !== current.deadline ||
+          JSON.stringify(lease.addresses) !==
+            JSON.stringify(current.addresses)))
+    ) {
+      stop(lease ? "ROUTE_CHANGED" : "DENIED");
+      return false;
+    }
+    if (!lease) {
+      lease = current;
+      expiry = setTimeout(() => stop("DENIED"), lease.deadline - Date.now());
+    }
+    return true;
+  };
+
+  function connectedPeer() {
+    const peer = room.getPeers()[peerId];
+    return (
+      peer?.direct === true &&
+      peer.connection === pc &&
+      pc.connectionState === "connected" &&
+      peers.has(pc)
+    );
+  }
+  async function verify() {
+    if (closed) return false;
+    try {
+      const stats = await pc.getStats();
+      if (closed || !(await checkAccess()) || closed) return false;
+      const next = selectedPath(stats, lease.addresses);
+      if (
+        !next ||
+        (path && path.id !== next.id) ||
+        !connectedPeer() ||
+        Date.now() >= lease.deadline
+      ) {
+        stop("NOT_DIRECT");
+        return false;
+      }
+      path = next;
+      return true;
+    } catch {
+      stop("NOT_DIRECT");
+      return false;
+    }
+  }
+
+  async function joined({ peerId: id }) {
+    if (closed || id === peerId) return;
+    if (peerId || typeof id !== "string" || !id) return stop("NOT_DIRECT");
+    try {
+      peerId = id;
+      pc = room.getPeers()[id]?.connection;
+      if (!pc || !connectedPeer()) return stop("NOT_DIRECT");
+      report("CHECKING");
+      const ice = pc.sctp?.transport?.iceTransport;
+      if (!ice) return stop("NOT_DIRECT");
+      ice.addEventListener("selectedcandidatepairchange", () =>
+        stop("ROUTE_CHANGED"),
+      );
+      pc.addEventListener("connectionstatechange", () => {
+        if (pc.connectionState !== "connected") stop("LINK_LOST");
+      });
+      if (!(await verify()) || closed) return;
+      const state = pendingChannels.get(pc);
+      channel = state.channel;
+      if (["closed", "closing"].includes(channel.readyState))
+        return stop("LINK_LOST");
+      runProbe({
+        role,
+        channel,
+        pending: state.pending,
+        verify,
+        stop,
+        active: () => !closed && Date.now() < lease.deadline && connectedPeer(),
+        connected: () => {
+          if (closed) return;
+          connectivity("offline");
+          clearTimeout(search);
+          report("DIRECT");
+        },
+      });
+    } catch {
+      stop("NO_PATH");
+    }
+  }
+
+  async function begin() {
+    if (!access) return stop("DISABLED");
+    if (
+      !["host", "guest"].includes(role) ||
+      ![roomId, password].every(
+        (x) => typeof x === "string" && /^[a-f0-9]{32,64}$/.test(x),
+      ) ||
+      roomId === password
+    )
+      return stop("DENIED");
+    search = setTimeout(() => stop("NO_PATH"), MAX_SEARCH_MS);
+    if (!(await checkAccess())) return;
+    const { joinRoom, setRelayConnectivity } = await loadRoom();
+    if (closed || !(await checkAccess())) return;
+    report("SEARCHING");
+    if (closed) return;
+    // One room per isolated renderer. This switch is scoped to its JS realm.
+    connectivity = setRelayConnectivity;
+    connectivity("auto");
+
+    class DirectPeer extends PeerConnection {
+      setConfiguration() {
+        stop("NOT_DIRECT");
+        throw Error("ICE_POLICY");
+      }
+      constructor(config) {
+        const servers = config?.iceServers;
+        if (
+          closed ||
+          Date.now() >= lease.deadline ||
+          servers?.length !== 1 ||
+          servers[0].urls !== STUN ||
+          !STUN.startsWith("stun:")
+        ) {
+          stop("NOT_DIRECT");
+          throw Error("ICE_POLICY");
+        }
+        super({ iceServers: [{ urls: STUN }] });
+        peers.add(this);
+        // Negotiated streams are not announced to the other end. Install the
+        // listener before SDP, not after the asynchronous peer-join callback.
+        // Keep at most one small message until this exact PC is verified.
+        const early = this.createDataChannel("spectemus-probe-v1", {
+          negotiated: true,
+          ordered: true,
+          id: 42,
+        });
+        const state = { channel: early };
+        pendingChannels.set(this, state);
+        early.onmessage = ({ data }) => {
+          if (
+            role !== "guest" ||
+            state.pending !== undefined ||
+            typeof data !== "string" ||
+            !data.length ||
+            data.length > 128
+          )
+            return stop("INVALID_RESPONSE");
+          state.pending = data;
+        };
+        this.addEventListener("icecandidate", ({ candidate }) => {
+          if (
+            candidate &&
+            !localCandidateAllowed(
+              candidate.type,
+              candidate.address,
+              lease.addresses,
+            )
+          )
+            stop("NOT_DIRECT");
+        });
+        this.addEventListener("track", () => stop("NOT_DIRECT"));
+        this.addEventListener("connectionstatechange", () => {
+          if (this.connectionState === "closed") peers.delete(this);
+        });
+      }
+    }
+
+    room = joinRoom(
+      {
+        appId: "spectemus-p2p-probe-v1",
+        identity: "none",
+        maxUsers: 2,
+        maxReceiveBytes: 65536,
+        password,
+        relayConfig: { urls: [...SIGNAL], warnOnRelayFailure: false },
+        rtcConfig: { iceServers: [{ urls: STUN }] },
+        turnConfig: [],
+        rtcPolyfill: DirectPeer,
+      },
+      roomId,
+    );
+    if (closed) return room.leave();
+    room.onPeerJoin(joined);
+    room.onPeerLeave(({ peerId: id }) => {
+      if (id === peerId) stop("LINK_LOST");
+    });
+    monitor = setInterval(async () => {
+      if (checking || closed) return;
+      checking = true;
+      try {
+        if (pc) await verify();
+        else await checkAccess();
+      } catch {
+        stop("ROUTE_CHANGED");
+      } finally {
+        checking = false;
+      }
+    }, 1000);
+  }
+  void begin().catch(() => stop("NO_PATH"));
+  return { close: () => stop("CLOSED") };
+}

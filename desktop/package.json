@@ -9,6 +9,7 @@
   "main": "src/main/main.mjs",
   "scripts": {
     "dev": "electron .",
+    "test:p2p": "electron src/test-support/p2p-smoke.mjs",
     "format:check": "prettier --check package.json src",
     "package:dir": "electron-builder --dir",
     "package:mac": "electron-builder --mac dmg zip",
@@ -19,7 +20,9 @@
   "devDependencies": {
     "electron": "43.8.7",
     "electron-builder": "26.18.1",
-    "prettier": "3.9.4"
+    "esbuild": "0.28.1",
+    "prettier": "3.9.4",
+    "trystero": "0.27.0"
   },
   "build": {
     "appId": "io.github.delakroa.spectemussimul",

@@ -440,3 +440,21 @@ assert.equal(
   "native-library",
 );
 console.log("[ok] Direct native guest transport contracts");
+
+const probe = await readJson("examples/direct/p2p-probe.json");
+const validateProbe = ajv.compile(
+  await readJson("schemas/p2p-probe.schema.json"),
+);
+assertValid(validateProbe, probe, "P2P probe");
+assertValid(validateProbe, { ...probe, type: "ack" }, "P2P acknowledgement");
+for (const invalid of [
+  { ...probe, schemaVersion: 2 },
+  { ...probe, type: "media" },
+  { ...probe, nonce: "a".repeat(31) },
+  { ...probe, nonce: "g".repeat(32) },
+  { ...probe, url: "turn:untrusted.invalid" },
+  { ...probe, path: "video.mp4" },
+  { ...probe, role: "HOST" },
+])
+  assert.equal(validateProbe(invalid), false);
+console.log("[ok] Direct P2P probe schema and invalid fixtures");
