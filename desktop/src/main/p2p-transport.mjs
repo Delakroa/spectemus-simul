@@ -329,7 +329,7 @@ export function startProbe({
 
     room = joinRoom(
       {
-        appId: admission ? "spectemus-p2p-video-v2" : "spectemus-p2p-probe-v1",
+        appId: admission ? "spectemus-p2p-video-v3" : "spectemus-p2p-probe-v1",
         identity: "none",
         maxUsers: 2,
         maxReceiveBytes: 65536,

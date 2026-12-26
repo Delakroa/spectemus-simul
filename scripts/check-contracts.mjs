@@ -527,16 +527,23 @@ for (const [kind, seq, key] of [
   [video.DATA, 0, "data"],
   [video.END, 1, "end"],
   [video.ACK, 0, "ack"],
+  [video.ACK, 2, "played"],
 ]) {
   const bytes = Uint8Array.from(binary[key]);
   const frame = video.readPacket(bytes);
   assert.equal(frame.kind, kind);
   assert.equal(frame.seq, seq);
+  if (kind === video.ACK) {
+    assert.deepEqual(video.receipt(seq, key === "played" ? 1 : 0), bytes);
+    assert.equal(video.readPacket(bytes.slice(0, 8)), null);
+    assert.equal(video.readPacket(bytes.with(11, seq + 2)), null);
+  }
   assert.deepEqual(video.packet(kind, seq, frame.payload), bytes);
   for (const [offset, value] of [
     [0, 0],
     [1, 1],
-    [2, 3],
+    [2, 2],
+    [2, 4],
     [2, 1],
     [3, 4],
     [4, 255],
@@ -551,4 +558,4 @@ assert.equal(video.WINDOW_BYTES, 3145728);
 assert.equal(video.WINDOW_PARTS, 192);
 assert.equal(video.WINDOW_MS, 30000);
 assert.equal(video.MAX_PARTS, 23040);
-console.log("[ok] P2P video v2 binary frames");
+console.log("[ok] P2P video v3 binary frames");

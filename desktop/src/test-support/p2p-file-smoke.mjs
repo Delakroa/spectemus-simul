@@ -4,7 +4,22 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 // Bench only. Generate known frames and an identifiable tone, never open user media.
-export function createClipFixtures(dir, duration = 30) {
+export function createClipFixtures(dir, duration = 30, markTime = false) {
+  // Eight large patches encode the source quarter-second independently of
+  // MediaRecorder and the guest's WebM clock. Only used in the recovery test.
+  const marks = markTime
+    ? Array.from({ length: 8 }, (_, bit) => {
+        const box = "drawbox=x=" + bit * 140 + ":y=360:w=120:h=120";
+        return (
+          box +
+          ":color=black:t=fill," +
+          box +
+          ":color=white:t=fill:enable='mod(floor(t*4/" +
+          2 ** bit +
+          "),2)'"
+        );
+      })
+    : [];
   function make(name, args) {
     const file = join(dir, name);
     execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", ...args, file], {
@@ -32,7 +47,10 @@ export function createClipFixtures(dir, duration = 30) {
       "-i",
       "sine=frequency=660:duration=" + duration,
       "-vf",
-      "drawbox=x=0:y=0:w=300:h=300:color=red:t=fill:enable='lt(t,12)',drawbox=x=0:y=0:w=300:h=300:color=blue:t=fill:enable='gte(t,12)'",
+      [
+        "drawbox=x=0:y=0:w=300:h=300:color=red:t=fill:enable='lt(t,12)',drawbox=x=0:y=0:w=300:h=300:color=blue:t=fill:enable='gte(t,12)'",
+        ...marks,
+      ].join(","),
       "-c:v",
       "libx264",
       "-preset",
@@ -145,6 +163,20 @@ export function checkLocalClip({
   }
   return {
     tone,
+    seek,
+    displayed() {
+      return remote(`(()=>{
+        const v=el("video"), c=document.createElement("canvas");
+        c.width=128; c.height=72;
+        const ctx=c.getContext("2d");
+        ctx.drawImage(v, 0, 0, 128, 72);
+        let value=0;
+        for(let i=0;i<8;i++){
+          if(ctx.getImageData(i*14+6,42,1,1).data[0]>128) value+=2**i;
+        }
+        return value/4;
+      })()`);
+    },
     async preview() {
       await pick(fixtures.audioOnly);
       assert.equal(counts.bytes, 0);
@@ -176,7 +208,16 @@ export function checkLocalClip({
       await wait(400);
       assert.equal(await local(source + ".currentTime"), t);
       await seek(15);
+      const start = performance.now();
+      const ahead = await remote(
+        "el('video').buffered.end(0)-el('video').currentTime",
+      );
+      console.log("seek at pause", JSON.stringify({ t, ahead }));
       await until(() => pixel(2), 3500);
+      console.log(
+        "guest seek visible ms",
+        Math.round(performance.now() - start),
+      );
       await button(host, "pause");
       await until(() => local(source + ".currentTime > 15.2"));
       console.log("pause, seek to blue frame and resume");

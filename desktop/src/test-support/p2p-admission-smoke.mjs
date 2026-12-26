@@ -32,7 +32,11 @@ async function smoke() {
   await app.whenReady();
   const fixtures =
     fileMode &&
-    createClipFixtures(dir, long ? 145 : adaptive || recovery ? 68 : 30);
+    createClipFixtures(
+      dir,
+      long ? 145 : adaptive || recovery ? 68 : 30,
+      recovery,
+    );
   const routes = { guest: 0, host: 0 };
   let offline;
   let constrained = false;
@@ -222,9 +226,23 @@ async function smoke() {
         js(host, "document.querySelector('#localPreview video').currentTime");
       const hostId = () =>
         js(host, "spectemusP2pHost.snapshot().then(s=>s.connection.mediaId)");
-      for (const action of ["play", "pause", "cancel"]) {
+      for (const action of ["play", "pause", "seek", "cancel"]) {
         stage = "drop " + action;
+        if (action === "play") {
+          // Stall the display only: the guest still appends and acknowledges data.
+          await until(async () => (await show.displayed()) >= 18, 9000);
+          await js(guest, "el('video').pause()");
+          await until(async () => {
+            const s = await stats();
+            return s.end - s.time > 5;
+          }, 7000);
+        }
         if (action === "pause") await button(host, "pause");
+        if (action === "seek") {
+          await show.seek(4);
+          await until(async () => (await position()) > 4.65);
+        }
+        const displayed = await show.displayed();
         const before = await position(),
           oldId = await hostId();
         const started = performance.now();
@@ -253,7 +271,30 @@ async function smoke() {
         await wait(action === "play" ? 3200 : 1200);
         assert.equal(await position(), saved);
         assert.equal(counts.bytes, bytes);
-        assert(Math.abs(saved - before) < 2);
+        if (action === "play") {
+          console.log(
+            "checkpoint",
+            JSON.stringify({ before, displayed, saved }),
+          );
+          assert(before - displayed > 4);
+          assert(saved <= displayed + 0.25 && saved >= displayed - 1.6);
+        }
+        if (action === "seek") {
+          // Previous scene still visible: the host's seek takes precedence.
+          console.log(
+            "seek checkpoint",
+            JSON.stringify({ before, displayed, saved }),
+          );
+          assert(displayed >= 15 && saved >= 4 && saved < 4.5);
+        }
+        if (action === "pause") assert.equal(saved, before);
+        if (action === "cancel") {
+          console.log(
+            "cancel checkpoint",
+            JSON.stringify({ before, displayed, saved }),
+          );
+          assert(saved <= displayed + 0.25 && saved >= displayed - 1.6);
+        }
         if (action === "cancel") {
           await button(host, "cancel");
           offline = undefined;
@@ -299,7 +340,17 @@ async function smoke() {
         );
         assert.notEqual(await hostId(), oldId);
         stage = "frames " + action;
+        if (action === "play") {
+          await until(async () => (await stats()).time > 0.05, 8000);
+          const first = await show.displayed();
+          console.log("visible after recovery", first);
+          assert(first <= displayed + 0.25 && first >= displayed - 1.75);
+        }
         await until(async () => (await stats()).time > 0.8, 8000);
+        if (action === "seek") {
+          const scene = await show.displayed();
+          assert(scene >= 4 && scene < 6);
+        }
         assert(
           await js(
             guest,

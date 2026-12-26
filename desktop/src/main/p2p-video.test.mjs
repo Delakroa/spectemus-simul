@@ -11,6 +11,7 @@ import {
   WINDOW_PARTS,
   MAX_PARTS,
   readPacket,
+  receipt,
   packet,
 } from "./p2p-video-packet.mjs";
 import { prepareVideo } from "./p2p-video-channel.mjs";
@@ -31,7 +32,7 @@ function setup(t, role = "host", overrides = {}) {
 }
 test("binary format: reject malformed, oversized and control payloads", () => {
   const data = packet(DATA, 0, new Uint8Array([5, 6]));
-  assert.deepEqual([...data], [83, 86, 2, 1, 0, 0, 0, 0, 5, 6]);
+  assert.deepEqual([...data], [83, 86, 3, 1, 0, 0, 0, 0, 5, 6]);
   for (const bytes of [
     null,
     {},
@@ -41,6 +42,7 @@ test("binary format: reject malformed, oversized and control payloads", () => {
     data.with(0, 2),
     data.with(2, 0),
     data.with(2, 1),
+    data.with(2, 2),
     data.with(3, 4),
     data.with(3, ACK),
     data.with(3, END),
@@ -50,6 +52,56 @@ test("binary format: reject malformed, oversized and control payloads", () => {
   assert.throws(() => packet(DATA, MAX_PARTS, new Uint8Array(1)));
   assert.throws(() => packet(END, 0));
   assert.throws(() => packet(DATA, 0, new Uint8Array(MAX_PAYLOAD + 1)));
+});
+
+test("v3 ACK requires a bounded displayed prefix, not an arbitrary timestamp", () => {
+  const ack = receipt(2, 1);
+  assert.equal(readPacket(ack).displayed, 1);
+  assert.equal(readPacket(receipt(2, 3)).displayed, 3);
+  for (const raw of [
+    ack.slice(0, 8),
+    ack.slice(0, 11),
+    ack.with(11, 4),
+    ack.with(2, 2),
+    new Uint8Array([...ack, 0]),
+  ])
+    assert.equal(readPacket(raw), null);
+  for (const value of [-1, 1.3, NaN, null, undefined, {}, "1", 4, 2 ** 32])
+    assert.throws(() => receipt(2, value));
+});
+
+test("only the current grant and increasing display frontier can update the host", async (t) => {
+  const { gate, log } = setup(t);
+  const send = (i) => gate.send(gate.id, i, Uint8Array.of(1));
+  for (const [seq, count] of [0, 1, 1, 3].entries()) {
+    const sent = send(seq);
+    assert(gate.receive(receipt(seq, count)));
+    assert.deepEqual(await sent, { displayed: count });
+  }
+  const pending = send(4);
+  assert(!gate.receive(receipt(4, 2)));
+  assert.equal(await pending, false);
+  assert.equal(log.aborts, 1);
+});
+
+test("malformed guest feedback cannot acknowledge a part or count END as displayed", async (t) => {
+  for (const bad of [null, 1.5, -1, 2, "1"]) {
+    let updates = 0;
+    const { gate, log } = setup(t, "guest", { progress: () => ++updates });
+    assert(gate.receive(packet(DATA, 0, Uint8Array.of(42))));
+    assert(!gate.appended(gate.id, 0, bad));
+    assert.equal(log.posted.length, 0);
+    assert.equal(updates, 0);
+    assert.equal(log.aborts, 1);
+  }
+  const { gate, log } = setup(t);
+  const sent = gate.send(gate.id, 0, Uint8Array.of(42));
+  assert(gate.receive(receipt(0, 0)));
+  assert(await sent);
+  const end = gate.send(gate.id, 1, new Uint8Array());
+  assert(!gate.receive(receipt(1, 2)));
+  assert.equal(await end, false);
+  assert.equal(log.aborts, 1);
 });
 
 test("each part waits for the guest and for a matching acknowledgement, including end", async (t) => {

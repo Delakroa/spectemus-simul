@@ -37,6 +37,8 @@
 - [SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md](SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md) —
   отдельное окно гостя, подтверждение отпечатка и восстановление сессии
   без повторного использования ссылки; без host startup и media.
+- [SPS-763_P2P_DISPLAYED_POSITION.md](SPS-763_P2P_DISPLAYED_POSITION.md) —
+  восстановление с учётом показанного гостю кадра, буфера и перемоток.
 - [SPS-762_P2P_VIEWING_RECOVERY.md](SPS-762_P2P_VIEWING_RECOVERY.md) —
   повторная проверка прямого пути и восстановление показа после обрыва.
 - [SPS-761_P2P_ADAPTIVE_QUALITY.md](SPS-761_P2P_ADAPTIVE_QUALITY.md) —
