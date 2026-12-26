@@ -176,9 +176,64 @@ export function checkLocalClip({
       await until(() => local(source + ".currentTime > 15.2"));
       console.log("pause, seek to blue frame and resume");
     },
+    async adaptive(stats, constrain) {
+      assert.equal((await stats()).height, 360);
+      async function resolution(height, timeout) {
+        await until(async () => (await stats()).height === height, timeout);
+        await until(
+          () =>
+            remote(
+              "el('reserve').textContent.includes('× " +
+                height +
+                "') && !el('video').muted",
+            ),
+          1000,
+        );
+      }
+      await resolution(720, 16000);
+      const hd = await stats();
+      constrain(true);
+      const start = performance.now();
+      await resolution(180, 12000);
+      const low = await stats();
+      await wait(4800);
+      const stable = await stats();
+      assert.equal(stable.height, 180);
+      assert(
+        stable.time - low.time > 3.5 &&
+          stable.frames > low.frames + 20 &&
+          stable.audio > low.audio,
+      );
+      const weakMs = performance.now() - start;
+      console.log(
+        "weak 225 kbps",
+        JSON.stringify({
+          weakMs,
+          advanced: stable.time - hd.time,
+          height: stable.height,
+          frames: stable.frames,
+          ahead: stable.end - stable.time,
+        }),
+      );
+      constrain(false);
+      const healthy = performance.now();
+      await resolution(360, 16500);
+      await resolution(720, 13000);
+      const restored = await stats();
+      assert(
+        restored.audio > stable.audio &&
+          restored.frames > stable.frames &&
+          restored.end - restored.time < 10,
+      );
+      console.log(
+        "recovered",
+        JSON.stringify({ ...restored, ms: performance.now() - healthy }),
+      );
+    },
     async start(action) {
       await pick(action === "cancel" ? fixtures.silent : fixtures.movie);
       if (action === "tail") await seek(fixtures.duration - 3);
+      if (action === "short") await seek(fixtures.duration - 1);
       await play();
     },
     async released() {
