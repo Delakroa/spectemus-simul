@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { isIP } from "node:net";
-import { canonicalAddress, isGlobalAddress } from "./direct-address.mjs";
+import {
+  canonicalAddress,
+  isGlobalAddress,
+  isPrivateGateway,
+} from "./direct-address.mjs";
 import { systemPath } from "./p2p-system-path.mjs";
 
 // Numeric references for OS route selection only. No application packet is
@@ -130,7 +134,7 @@ export function createRouteObserver({
   const options = { path, interfaces, platform, requireVpn };
   const controller = new AbortController();
   const { signal } = controller;
-  let previous, targets, pending;
+  let previous, targets, pending, peer, peerRoute;
 
   async function inspect() {
     const start = await currentPath(options, signal);
@@ -144,6 +148,16 @@ export function createRouteObserver({
     // reconnect discovery sockets or require a DNS lookup after peer join.
     targets ??= await resolveTargets(session, nodes, signal);
     const destinations = await checkTargets(targets, start, path, signal);
+    if (peer) {
+      const current = await path(peer, signal);
+      requirePath(
+        current?.name === start.name &&
+          (!current.source || start.addresses.includes(current.source)),
+      );
+      const route = JSON.stringify(current);
+      requirePath(!peerRoute || peerRoute === route);
+      peerRoute = route;
+    }
     const end = await currentPath(options, signal);
     requirePath(start.signature === end.signature);
     const signature = createHash("sha256")
@@ -161,8 +175,24 @@ export function createRouteObserver({
   function close() {
     controller.abort();
   }
-  function observeRoute() {
+  function observeRoute(address) {
     if (signal.aborted) return Promise.resolve(null);
+    if (address !== undefined) {
+      const ip = canonicalAddress(address);
+      if (
+        !ip ||
+        (!isGlobalAddress(ip) && !isPrivateGateway(ip)) ||
+        (peer && peer !== ip)
+      ) {
+        close();
+        return Promise.resolve(null);
+      }
+      if (!peer) {
+        peer = ip;
+        // A pre-join lookup must never authorise the actual peer.
+        if (pending) return pending.then(() => observeRoute(address));
+      }
+    }
     if (pending) return pending;
     const timeout = setTimeout(close, 5000);
     const cancelled = new Promise((resolve) => {

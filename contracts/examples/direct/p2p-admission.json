@@ -1,0 +1,26 @@
+[
+  {
+    "schemaVersion": 1,
+    "type": "hello",
+    "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+    "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  },
+  {
+    "schemaVersion": 1,
+    "type": "request",
+    "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+    "name": "Гость 1",
+    "proof": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  },
+  {
+    "schemaVersion": 1,
+    "type": "decision",
+    "accepted": true,
+    "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  },
+  {
+    "schemaVersion": 1,
+    "type": "receipt",
+    "proof": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  }
+]

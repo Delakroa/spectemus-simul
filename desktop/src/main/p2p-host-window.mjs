@@ -1,11 +1,32 @@
 import { openDirectWindow } from "./direct-window.mjs";
-import { createP2pHostRoom } from "./p2p-host-room.mjs";
+import { createGuestEntry, createHostEntry } from "./p2p-entry.mjs";
+import { openWire } from "./p2p-wire.mjs";
 
 export function p2pHostEnabled(env = process.env) {
   return env.SPECTEMUS_P2P_PROBE === "1";
 }
 
-export function openP2pHostWindow({ env, loadIdentity, writeClipboard }) {
+export function openP2pGuestWindow({ env, connect = openWire } = {}) {
+  if (!p2pHostEnabled(env)) return;
+  return openDirectWindow({
+    mode: "p2p-guest",
+    title: "Spectemus Simul · Вход по приглашению",
+    commands: [
+      ["snapshot", 0],
+      ["preview", 2],
+      ["confirm", 1],
+      ["stop", 0],
+    ],
+    createEntry: (publish) => createGuestEntry({ env, connect, publish }),
+  });
+}
+
+export function openP2pHostWindow({
+  env,
+  loadIdentity,
+  writeClipboard,
+  connect = openWire,
+}) {
   if (!p2pHostEnabled(env)) return;
   return openDirectWindow({
     mode: "p2p-host",
@@ -17,9 +38,12 @@ export function openP2pHostWindow({ env, loadIdentity, writeClipboard }) {
       ["copy", 1],
       ["qr", 1],
       ["revoke", 1],
+      ["wait", 1],
+      ["decide", 2],
+      ["cancel", 0],
       ["stop", 0],
     ],
     createEntry: (publish) =>
-      createP2pHostRoom({ loadIdentity, writeClipboard, publish }),
+      createHostEntry({ env, connect, loadIdentity, writeClipboard, publish }),
   });
 }

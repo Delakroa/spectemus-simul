@@ -491,3 +491,27 @@ for (const extra of [
 ])
   assert.equal(validateP2p({ ...p2pFixture, ...extra }), false);
 console.log("[ok] P2P invitation and invalid fixtures");
+
+const admission = ajv.compile(
+  await readJson("schemas/p2p-admission.schema.json"),
+);
+const frames = await readJson("examples/direct/p2p-admission.json");
+for (const frame of frames) {
+  assertValid(admission, frame, "P2P admission");
+  for (const extra of [
+    { type: "media" },
+    { schemaVersion: 2 },
+    { role: "host" },
+    { url: "wss://untrusted.invalid" },
+  ])
+    assert.equal(admission({ ...frame, ...extra }), false);
+}
+for (const [i, extra] of [
+  [0, { signature: "" }],
+  [1, { name: "\n" }],
+  [1, { name: "a".repeat(33) }],
+  [2, { accepted: 1 }],
+  [3, { proof: null }],
+])
+  assert.equal(admission({ ...frames[i], ...extra }), false);
+console.log("[ok] P2P admission v1");

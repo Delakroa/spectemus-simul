@@ -58,6 +58,17 @@ function setup(overrides = {}) {
   };
   return { ...createRouteObserver(options), calls, options, routes };
 }
+test("the selected peer must follow the approved route, not only the discovery servers", async () => {
+  const a = setup(),
+    ip = "8.8.8.8";
+  assert(await a.observeRoute());
+  a.routes.set(ip, { ...a.routes.get(V4) });
+  assert(await a.observeRoute(ip));
+  a.routes.set(ip, { name: "other" });
+  assert.equal(await a.observeRoute(ip), null);
+  assert.equal(await a.observeRoute(), null);
+  assert.equal(await setup().observeRoute("untrusted.invalid"), null);
+});
 test("macOS queries one numeric destination without shell, checks flags and distinguishes absent IPv6", async () => {
   const text =
     "  gateway: link#9\n  interface: utun7\n  flags: <UP,DONE,GLOBAL>\n";

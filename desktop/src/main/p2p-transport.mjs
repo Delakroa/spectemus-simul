@@ -1,4 +1,5 @@
 import { SIGNAL, STUN } from "./p2p-network.mjs";
+import { liveBinding, prepareAdmission } from "./p2p-binding.mjs";
 import {
   localCandidateAllowed,
   selectedPath,
@@ -29,6 +30,7 @@ export function startProbe({
   role,
   roomId,
   password,
+  admission,
   onState,
   loadRoom = loadNostr,
   PeerConnection = globalThis.RTCPeerConnection,
@@ -36,6 +38,7 @@ export function startProbe({
   const peers = new Set();
   const pendingChannels = new WeakMap();
   let room, pc, peerId, channel, path, lease, connectivity;
+  let live;
   let closed = false,
     search,
     expiry,
@@ -67,8 +70,8 @@ export function startProbe({
     report(code);
   }
 
-  const checkAccess = async () => {
-    const current = await access.check();
+  const checkAccess = async (address) => {
+    const current = await access.check(address);
     if (closed) return false;
     if (
       !current ||
@@ -103,9 +106,43 @@ export function startProbe({
   async function verify() {
     if (closed) return false;
     try {
-      const stats = await pc.getStats();
-      if (closed || !(await checkAccess()) || closed) return false;
+      let stats = await pc.getStats();
+      if (admission) {
+        let info;
+        // A newly selected pair may be visible before Chromium publishes
+        // the endpoint in stats. No application frames until it is verified.
+        for (let attempt = 0; !closed; attempt++) {
+          try {
+            info = liveBinding(
+              stats,
+              role,
+              pc.sctp.transport.iceTransport.getSelectedCandidatePair?.(),
+            );
+            break;
+          } catch (error) {
+            if (live || error.message !== "NO_PEER_ROUTE" || attempt >= 5)
+              throw error;
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            if (closed) return false;
+            stats = await pc.getStats();
+          }
+        }
+        if (closed) return false;
+        if (
+          live &&
+          (info.binding !== live.binding || info.address !== live.address)
+        ) {
+          stop("ROUTE_CHANGED");
+          return false;
+        }
+        live = info;
+      }
+      if (closed || !(await checkAccess(live?.address)) || closed) return false;
       const next = selectedPath(stats, lease.addresses);
+      if (admission && !connectedPeer()) {
+        stop("LINK_LOST");
+        return false;
+      }
       if (
         !next ||
         (path && path.id !== next.id) ||
@@ -117,8 +154,28 @@ export function startProbe({
       }
       path = next;
       return true;
-    } catch {
-      stop("NOT_DIRECT");
+    } catch (error) {
+      if (closed) return false;
+      if (
+        admission &&
+        live &&
+        (pc.connectionState !== "connected" ||
+          pc.sctp?.transport?.state !== "connected")
+      ) {
+        stop("LINK_LOST");
+        return false;
+      }
+      stop(
+        admission &&
+          [
+            "NO_DTLS",
+            "NO_CERTIFICATE",
+            "SAME_CERTIFICATE",
+            "NO_PEER_ROUTE",
+          ].includes(error?.message)
+          ? error.message
+          : "NOT_DIRECT",
+      );
       return false;
     }
   }
@@ -156,6 +213,13 @@ export function startProbe({
           connectivity("offline");
           clearTimeout(search);
           report("DIRECT");
+          if (admission && !closed)
+            state.admission.connect(
+              admission,
+              live.binding,
+              verify,
+              () => !closed && Date.now() < lease.deadline && connectedPeer(),
+            );
         },
       });
     } catch {
@@ -211,6 +275,7 @@ export function startProbe({
           id: 42,
         });
         const state = { channel: early };
+        if (admission) state.admission = prepareAdmission(this, role, stop);
         pendingChannels.set(this, state);
         early.onmessage = ({ data }) => {
           if (
@@ -243,7 +308,9 @@ export function startProbe({
 
     room = joinRoom(
       {
-        appId: "spectemus-p2p-probe-v1",
+        appId: admission
+          ? "spectemus-p2p-admission-v1"
+          : "spectemus-p2p-probe-v1",
         identity: "none",
         maxUsers: 2,
         maxReceiveBytes: 65536,

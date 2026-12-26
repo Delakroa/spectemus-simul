@@ -21,7 +21,11 @@ import {
   resolveDirectKeytool,
 } from "./direct-host-certificate.mjs";
 import { openDirectHostWindow } from "./direct-host-window.mjs";
-import { openP2pHostWindow, p2pHostEnabled } from "./p2p-host-window.mjs";
+import {
+  openP2pHostWindow,
+  openP2pGuestWindow,
+  p2pHostEnabled,
+} from "./p2p-host-window.mjs";
 import { createDirectSecurityStore } from "./direct-security-store.mjs";
 import {
   createPublicBuildConfig,
@@ -78,11 +82,12 @@ const shutdownCoordinator = createShutdownCoordinator({
 });
 
 const guestOnly = process.argv.includes(DIRECT_GUEST_ARG);
-const p2pHostOnly = !guestOnly && p2pHostEnabled();
+const p2pOnly = !guestOnly && p2pHostEnabled();
+const p2pGuest = process.argv.includes("--p2p-guest");
 const isPrimaryInstance = acquireDesktopInstanceLock(app, (_event, argv) => {
   if (guestOnly || argv.includes(DIRECT_GUEST_ARG))
     void app.whenReady().then(showGuestWindow);
-  else if (p2pHostOnly) void app.whenReady().then(showP2pHostWindow);
+  else if (p2pOnly) void app.whenReady().then(showP2pWindow);
   else focusMainWindow();
 });
 
@@ -94,8 +99,9 @@ if (isPrimaryInstance) {
     }
     // The regular desktop bootstrap starts LAN sidecars. Keep the experiment
     // isolated, including the time before the user creates a room.
-    if (p2pHostOnly) {
-      showP2pHostWindow();
+    if (p2pOnly || p2pGuest) {
+      if (p2pOnly) showP2pWindow();
+      else app.quit();
       return;
     }
     const menu =
@@ -388,7 +394,7 @@ function loadHostIdentity() {
   }).loadOrCreateHostIdentity();
 }
 
-function showP2pHostWindow() {
+function showP2pWindow() {
   if (quitting) return;
   const existing = p2pHostEntry?.window;
   if (existing && !existing.isDestroyed()) {
@@ -396,10 +402,12 @@ function showP2pHostWindow() {
     existing.focus();
     return;
   }
-  p2pHostEntry = openP2pHostWindow({
-    loadIdentity: loadHostIdentity,
-    writeClipboard: (value) => clipboard.writeText(value),
-  });
+  p2pHostEntry = p2pGuest
+    ? openP2pGuestWindow()
+    : openP2pHostWindow({
+        loadIdentity: loadHostIdentity,
+        writeClipboard: (value) => clipboard.writeText(value),
+      });
 }
 
 function showDirectHostWindow() {

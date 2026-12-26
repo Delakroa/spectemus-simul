@@ -9,6 +9,7 @@
     <title>Spectemus Simul · Приглашение P2P</title>
     <link rel="stylesheet" href="direct-guest.css" />
     <link rel="stylesheet" href="direct-p2p-host.css" />
+    <script src="direct-p2p-status.js" defer></script>
     <script src="direct-p2p-host-view.js" defer></script>
   </head>
   <body>
@@ -17,8 +18,8 @@
         <p class="eyebrow">SPECTEMUS SIMUL · ХОСТ · ЭКСПЕРИМЕНТ</p>
         <h1>Прямая комната</h1>
         <p>
-          Одно приглашение для одного гостя. Вход гостя и показ фильма в этой
-          версии пока недоступны.
+          Одно приглашение для одного гостя. Проверка допуска на одну минуту,
+          без фильма.
         </p>
       </header>
       <section>
@@ -43,6 +44,22 @@
             aria-label="Приватное приглашение"
           ></canvas>
           <button id="hide" class="secondary">Скрыть QR-код</button>
+        </div>
+        <div id="admission" hidden>
+          <div id="search">
+            <p>
+              Узлы знакомства и STUN увидят ваш IP. Начните поиск, когда гость
+              готов.
+            </p>
+            <button id="wait">Ждать гостя</button>
+          </div>
+          <p id="connection" role="status"></p>
+          <div id="pending" hidden>
+            <p id="compare"></p>
+            <button id="allow">Допустить</button>
+            <button id="deny" class="secondary">Отклонить</button>
+          </div>
+          <button id="cancel" class="secondary" hidden>Остановить поиск</button>
         </div>
         <p role="status" id="notice"></p>
         <div class="actions" id="manage" hidden>

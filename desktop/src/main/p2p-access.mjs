@@ -28,13 +28,13 @@ export function createProbeAccess({
   function close() {
     closed = true;
   }
-  async function check() {
+  async function check(peerAddress) {
     if (closed || now() >= deadline) {
       close();
       return null;
     }
     try {
-      const current = await observeRoute();
+      const current = await observeRoute(peerAddress);
       if (
         closed ||
         now() >= deadline ||

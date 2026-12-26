@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
+import { createAdmission } from "./p2p-admission.mjs";
 import {
   P2P_TTL_SECONDS,
   parseP2pInvitation,
@@ -151,8 +152,17 @@ export function createP2pHostRoom({
       current = undefined;
       update("revoked");
     },
-    // Never wire the following two methods to renderer IPC. A future host
-    // must verify the live channel and get user approval before consuming.
+    // Main-only. The admission instance is bound to this exact active link.
+    bind(id, binding) {
+      if (!matches(id)) throw Error("INACTIVE");
+      return createAdmission({
+        invite: current.info,
+        identity: room.identity,
+        binding,
+        now,
+        consume: this.consume,
+      });
+    },
     discovery(id) {
       if (matches(id)) return p2pDiscovery(current.info, now);
     },

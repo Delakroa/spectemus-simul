@@ -9,15 +9,18 @@ const labels = {
   failed: "Не удалось безопасно создать приглашение. Повторите попытку.",
   expired: "Срок ссылки истёк",
   closed: "Время комнаты истекло",
-  used: "Приглашение использовано",
+  used: "Приглашение погашено",
   revoked: "Приглашение отозвано",
 };
 
 function showQr(visible) {
+  el("admission").hidden =
+    visible || (!state.inviteId && state.phase !== "used");
   el("code").hidden = !visible;
   el("intro").hidden = visible;
   el("identity").hidden = visible || !state.hostFingerprint;
-  el("active").hidden = visible || !state.inviteId;
+  el("active").hidden =
+    visible || !state.inviteId || state.connection.phase === "PENDING";
   el("manage").hidden =
     visible || (!state.hostFingerprint && state.phase !== "creating");
   if (!visible) el("canvas").width = 0;
@@ -25,7 +28,9 @@ function showQr(visible) {
 
 function render(next) {
   const changed =
-    state?.inviteId !== next.inviteId || state?.phase !== next.phase;
+    state?.inviteId !== next.inviteId ||
+    state?.phase !== next.phase ||
+    state?.connection.phase !== next.connection.phase;
   state = next;
   if (changed) {
     request++;
@@ -36,6 +41,24 @@ function render(next) {
     el("issue").hidden = ["creating", "used"].includes(state.phase);
     el("revoke").hidden = !state.inviteId;
     el("fingerprint").textContent = state.hostFingerprint || "";
+    const c = state.connection;
+    const busy = [
+      "SEARCHING",
+      "REQUEST",
+      "PENDING",
+      "RECEIPT",
+      "ADMITTED",
+    ].includes(c.phase);
+    el("connection").textContent =
+      c.phase === "OFF" ? "" : connectionLabel(c.phase);
+    el("search").hidden = busy || !state.inviteId;
+    el("pending").hidden = c.phase !== "PENDING";
+    el("compare").textContent =
+      c.phase === "PENDING" ? c.name + " · " + comparison(c.code) : "";
+    el("cancel").hidden = !busy || ["PENDING", "RECEIPT"].includes(c.phase);
+    el("cancel").textContent =
+      c.phase === "ADMITTED" ? "Отключить гостя" : "Остановить поиск";
+    el("issue").hidden = el("issue").hidden || c.phase === "PENDING";
   }
   el("time").hidden = !state.inviteId;
   const seconds = state.secondsLeft;
@@ -93,6 +116,10 @@ el("hide").onclick = () => {
   showQr(false);
   el("qr").focus();
 };
+el("wait").onclick = () => void api.wait(state.inviteId);
+el("allow").onclick = () => void api.decide(state.connection.requestId, true);
+el("deny").onclick = () => void api.decide(state.connection.requestId, false);
+el("cancel").onclick = () => void api.cancel();
 api.onState(render);
 void api.snapshot().then((next) => {
   if (!state) render(next);
