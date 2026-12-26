@@ -3,7 +3,9 @@ import {
   DATA,
   END,
   ACK,
-  MAX_CLIP,
+  WINDOW_MS,
+  WINDOW_BYTES,
+  WINDOW_PARTS,
   packet,
   readPacket,
 } from "./p2p-video-packet.mjs";
@@ -13,6 +15,8 @@ import {
 export function createVideoGate({
   role,
   active,
+  progress,
+  now = () => performance.now(),
   post,
   deliver,
   abort,
@@ -20,6 +24,7 @@ export function createVideoGate({
 }) {
   const host = role === "host",
     id = randomUUID();
+  const recent = [];
   let seq = 0,
     total = 0,
     pending,
@@ -39,17 +44,29 @@ export function createVideoGate({
     abort();
     return false;
   }
-  function begin(last, n, resolve) {
+  function budget(n) {
+    if (!n) return true;
+    const time = now();
+    while (recent.length && recent[0].time <= time - WINDOW_MS)
+      total -= recent.shift().size;
+    if (total + n > WINDOW_BYTES || recent.length >= WINDOW_PARTS) return false;
+    recent.push({ time, size: n });
     total += n;
+    return true;
+  }
+  function begin(last, resolve) {
     pending = { last, resolve, timer: setTimeout(fail, ackMs) };
     pending.timer.unref();
   }
   function complete() {
+    // Neither control traffic nor unsent/unacknowledged chunks extend access.
+    if (!pending.last && !progress()) return fail();
     clearTimeout(pending.timer);
     ended = pending.last;
     seq++;
     pending.resolve?.(true);
     pending = undefined;
+    return true;
   }
   return {
     id,
@@ -57,13 +74,13 @@ export function createVideoGate({
     send(grant, index, data) {
       if (!host || grant !== id || !permitted() || pending || seq !== index)
         return false;
-      if (!(data instanceof Uint8Array) || total + data.byteLength > MAX_CLIP)
+      if (!(data instanceof Uint8Array) || !budget(data.byteLength))
         return fail();
       const kind = data.length ? DATA : END;
       return new Promise((resolve) => {
         try {
           const frame = packet(kind, seq, data);
-          begin(kind === END, data.length, resolve);
+          begin(kind === END, resolve);
           post(frame);
         } catch {
           resolve(false);
@@ -77,15 +94,11 @@ export function createVideoGate({
       if (!part || part.seq !== seq) return fail();
       if (host) {
         if (!pending || part.kind !== ACK) return fail();
-        complete();
+        return complete();
       } else {
-        if (
-          pending ||
-          part.kind === ACK ||
-          total + part.payload.length > MAX_CLIP
-        )
+        if (pending || part.kind === ACK || !budget(part.payload.length))
           return fail();
-        begin(part.kind === END, part.payload.length);
+        begin(part.kind === END);
         try {
           deliver(id, seq, part.payload);
         } catch {
@@ -99,7 +112,7 @@ export function createVideoGate({
         return false;
       try {
         const frame = packet(ACK, seq);
-        complete();
+        if (!complete()) return false;
         post(frame);
         return true;
       } catch {

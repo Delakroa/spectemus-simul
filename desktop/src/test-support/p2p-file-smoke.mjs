@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 // Bench only. Generate known frames and an identifiable tone, never open user media.
-export function createClipFixtures(dir) {
+export function createClipFixtures(dir, duration = 30) {
   function make(name, args) {
     const file = join(dir, name);
     execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", ...args, file], {
@@ -13,6 +13,7 @@ export function createClipFixtures(dir) {
     return file;
   }
   return {
+    duration,
     audioOnly: make("audio.mp4", [
       "-f",
       "lavfi",
@@ -25,11 +26,11 @@ export function createClipFixtures(dir) {
       "-f",
       "lavfi",
       "-i",
-      "testsrc2=size=1280x720:rate=24:duration=30",
+      "testsrc2=size=1280x720:rate=24:duration=" + duration,
       "-f",
       "lavfi",
       "-i",
-      "sine=frequency=660:duration=30",
+      "sine=frequency=660:duration=" + duration,
       "-vf",
       "drawbox=x=0:y=0:w=300:h=300:color=red:t=fill:enable='lt(t,12)',drawbox=x=0:y=0:w=300:h=300:color=blue:t=fill:enable='gte(t,12)'",
       "-c:v",
@@ -177,7 +178,7 @@ export function checkLocalClip({
     },
     async start(action) {
       await pick(action === "cancel" ? fixtures.silent : fixtures.movie);
-      if (action === "tail") await seek(27);
+      if (action === "tail") await seek(fixtures.duration - 3);
       await play();
     },
     async released() {

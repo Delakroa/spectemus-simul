@@ -22,12 +22,13 @@ let stage = "start",
   network;
 const states = { host: [], guest: [] };
 const fileMode = process.argv.includes("--file");
+const long = fileMode && process.argv.includes("--long");
 const videoMode = fileMode || process.argv.includes("--video");
 const counts = { bytes: 0, packets: 0, acks: 0 };
 
 async function smoke() {
   await app.whenReady();
-  const fixtures = fileMode && createClipFixtures(dir);
+  const fixtures = fileMode && createClipFixtures(dir, long ? 145 : 30);
   network = await localNetwork();
   const page = await buildWire({ dir, local: network });
   let shortLease = false;
@@ -59,12 +60,15 @@ async function smoke() {
       {
         page,
         origins: [network.signal],
-        accessForSession: () =>
+        accessForSession: (_session, lease) =>
           createProbeAccess({
             env,
             consent: true,
+            lease,
             expiresAt:
-              Date.now() + (shortLease && role === "guest" ? 6000 : 60000),
+              shortLease && role === "guest"
+                ? Date.now() + 6000
+                : lease.hardDeadline,
             observeRoute: () => ({
               verified: true,
               signature: stable || role === "host" ? "bench" : "changed",
@@ -178,6 +182,8 @@ async function smoke() {
         `(()=>{
       const v=document.getElementById("video");
       return {time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,
+        start:v.buffered.length?v.buffered.start(0):0,
+        end:v.buffered.length?v.buffered.end(v.buffered.length-1):0,
         width:v.videoWidth,height:v.videoHeight,audio:v.webkitAudioDecodedByteCount,ended:v.ended};
     })()`,
       );
@@ -190,6 +196,24 @@ async function smoke() {
     } else await button(host, "broadcast");
     await until(async () => (await stats()).frames > 5, 8000);
     stage = "video end";
+    if (long) {
+      assert(
+        await js(
+          host,
+          "!!el('time').offsetWidth && el('time').textContent.startsWith('До закрытия комнаты')",
+        ),
+      );
+      for (const mark of [30, 65, 100, 125]) {
+        stage = "continuous playback " + mark;
+        await until(async () => (await stats()).time >= mark, 45000);
+        const sample = await stats();
+        console.log("window", JSON.stringify({ ...sample, ...counts }));
+        assert(sample.start > 0 && sample.end - sample.start < 26);
+        assert.equal(attempts, 2);
+        assert.equal(network.stats().sockets, 0);
+      }
+      assert(counts.packets > 192 && counts.bytes > 3 * 1024 * 1024);
+    }
     await until(async () => (await stats()).ended, 20000);
     const result = await stats();
     console.log("clip", JSON.stringify({ ...result, ...counts }));

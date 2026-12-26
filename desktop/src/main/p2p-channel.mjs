@@ -30,11 +30,32 @@ export function localCandidateAllowed(kind, address, addresses) {
 // Never infer a route from the first successful or nominated pair. Only the
 // transport's selected pair is authoritative. Never expose addresses in events.
 export function selectedPath(stats, addresses) {
+  return inspectPath(stats, addresses, "succeeded");
+}
+
+export function samePath(a, b) {
+  return (
+    !!a &&
+    !!b &&
+    a.id === b.id &&
+    a.localId === b.localId &&
+    a.remoteId === b.remoteId &&
+    a.local === b.local &&
+    a.remote === b.remote
+  );
+}
+
+// Can wait for another observation, never authorize a send on this result.
+export function recheckingPath(stats, addresses, previous) {
+  return samePath(previous, inspectPath(stats, addresses, "in-progress"));
+}
+
+function inspectPath(stats, addresses, requiredState) {
   const transports = [...stats.values()].filter((s) => s.type === "transport");
   if (transports.length !== 1) return null;
   const id = transports[0].selectedCandidatePairId;
   const pair = stats.get(id);
-  if (!id || pair?.type !== "candidate-pair" || pair.state !== "succeeded")
+  if (!id || pair?.type !== "candidate-pair" || pair.state !== requiredState)
     return null;
   const local = stats.get(pair.localCandidateId);
   const remote = stats.get(pair.remoteCandidateId);
@@ -49,7 +70,13 @@ export function selectedPath(stats, addresses) {
     remote.relayProtocol
   )
     return null;
-  return { id, local: local.candidateType, remote: remote.candidateType };
+  return {
+    id,
+    local: local.candidateType,
+    remote: remote.candidateType,
+    localId: pair.localCandidateId,
+    remoteId: pair.remoteCandidateId,
+  };
 }
 
 export function runProbe({

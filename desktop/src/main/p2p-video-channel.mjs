@@ -1,7 +1,7 @@
 import { ACK, readPacket, MAX_PAYLOAD } from "./p2p-video-packet.mjs";
 
 export function prepareVideo(pc, role, stop) {
-  const channel = pc.createDataChannel("spectemus-video-v1", {
+  const channel = pc.createDataChannel("spectemus-video-v2", {
     id: 44,
     ordered: true,
     negotiated: true,
