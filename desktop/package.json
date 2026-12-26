@@ -14,8 +14,8 @@
     "package:dir": "electron-builder --dir",
     "package:mac": "electron-builder --mac dmg zip",
     "package:win": "electron-builder --win nsis",
-    "test": "node --test src/main/*.test.mjs",
-    "test:ci": "node --test src/main/*.test.mjs"
+    "test": "node --test --test-concurrency=2 src/main/*.test.mjs",
+    "test:ci": "node --test --test-concurrency=2 src/main/*.test.mjs"
   },
   "devDependencies": {
     "electron": "43.8.7",
