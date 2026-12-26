@@ -1,0 +1,40 @@
+main {
+  padding: 1.75rem 2rem;
+}
+nav {
+  display: grid;
+  gap: 0.75rem;
+  margin: 1.6rem 0;
+}
+a {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 6rem 1fr;
+  gap: 0.5rem;
+  padding: 1.1rem 1.25rem;
+  font-size: 0.94rem;
+  color: #e0d5ef;
+  text-decoration: none;
+  border-radius: 0.75rem;
+  background: #281e3a;
+  border: 1px solid #49385f;
+}
+a:first-child {
+  background: #d4b8ff;
+  color: #211431;
+}
+a:hover {
+  border-color: #ffc37c;
+}
+strong {
+  font-size: 1.12rem;
+}
+footer p {
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+@media (max-width: 500px) {
+  a {
+    grid-template-columns: 1fr;
+  }
+}

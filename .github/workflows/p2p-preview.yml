@@ -1,0 +1,59 @@
+name: P2P preview
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/p2p-preview.yml"
+      - "desktop/src/preview/**"
+      - "desktop/src/test-support/p2p-package-smoke.mjs"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/p2p-preview.yml"
+      - "desktop/src/preview/**"
+      - "desktop/src/test-support/p2p-package-smoke.mjs"
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: P2P preview (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            label: mac-arm64
+            platform: mac
+          - runner: windows-latest
+            label: win-x64
+            platform: win
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir desktop preview:p2p:${{ matrix.platform }}
+        # A PR build otherwise skips even the local ad-hoc signature.
+        # No signing secrets; only the Preview target with mac.identity="-".
+        env:
+          CSC_FOR_PULL_REQUEST: ${{ matrix.platform == 'mac' && github.event_name == 'pull_request' }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - name: Проверить распакованное приложение и обе роли без внешних узлов
+        run: pnpm --dir desktop test:p2p-preview
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spectemus-p2p-preview-${{ matrix.label }}-${{ github.run_id }}
+          path: desktop/release/p2p/Spectemus-P2P-Preview-*-${{ matrix.label }}.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
