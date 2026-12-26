@@ -15,6 +15,11 @@
   приглашения, пока без endpoint, URL handler и включения Internet mode.
 - `schemas/direct-guest-transport.schema.json`: DTO отдельного native TLS
   transport SPS-748; не Java backend, не LAN и не центральный `/api/v2`.
+- `schemas/p2p-probe.schema.json`: отдельный RTCDataChannel SPS-753,
+  версия 1. Хост посылает `probe`, гость отвечает одним `ack` с тем же
+  `nonce`. Только компактный JSON без пробелов и повторных ключей, до
+  128 символов. Пример: `examples/direct/p2p-probe.json`. Успешный обмен
+  подтверждает доступность канала, не личность участника и не доступ к фильму.
 - `examples/`: валидные contract fixtures.
 
 `x-implementation-status: planned` в OpenAPI означает согласованный будущий endpoint, а не доступную реализацию.
