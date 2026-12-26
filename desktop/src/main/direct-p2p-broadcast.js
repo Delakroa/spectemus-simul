@@ -5,21 +5,25 @@ function createDirectBroadcast(api, el) {
     status = el("movieState");
   const duration = 12000,
     frameMs = 1000 / 15;
-  let id, run;
+  let id, run, suspended;
   const local = createLocalClip(el, publish);
-  function release(r) {
+  function stopEncoder(r) {
     clearTimeout(r.startup);
     clearTimeout(r.timer);
     clearTimeout(r.end);
+    r.events.abort();
     if (r.recorder?.state === "recording") r.recorder.stop();
+  }
+  function release(r) {
+    stopEncoder(r);
     local.authorize(undefined);
     r.stream?.getTracks().forEach((track) => track.stop());
     if (r.audio?.state && r.audio.state !== "closed")
       void r.audio.close().catch(() => {});
   }
   function reset() {
-    const old = run;
-    run = undefined;
+    const old = run ?? suspended;
+    run = suspended = undefined;
     id = undefined;
     local.authorize(undefined);
     if (old) {
@@ -29,6 +33,7 @@ function createDirectBroadcast(api, el) {
     canvas.width = 640;
     canvas.height = 360;
     canvas.hidden = true;
+    el("seek").disabled = false;
     el("sources").hidden = false;
     status.textContent = "";
   }
@@ -75,6 +80,7 @@ function createDirectBroadcast(api, el) {
         r.queued -= bytes.length;
         r.sent += bytes.length;
         if (last && bytes.length && r.quality && !r.finished) {
+          if (slice.seek === r.seek) r.position = slice.position;
           r.quality.sample({ ...slice, now: performance.now() });
         }
         const profile = r.quality?.profile;
@@ -97,7 +103,12 @@ function createDirectBroadcast(api, el) {
     if (r.queued + blob.size > 384 * 1024 || r.parts.length + pieces > 16)
       return fail(r);
     r.queued += blob.size;
-    const slice = { size: blob.size, capturedAt: performance.now() };
+    const slice = {
+      size: blob.size,
+      capturedAt: performance.now(),
+      seek: r.seek,
+      position: r.clip?.video.currentTime,
+    };
     if (blob.size && !r.finished)
       r.quality?.produced(blob.size, slice.capturedAt);
     if (blob.size === 0) r.parts.push({ blob, slice });
@@ -126,9 +137,18 @@ function createDirectBroadcast(api, el) {
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(video, (width - w) / 2, (height - h) / 2, w, h);
   }
-  async function publish(clip) {
+  async function publish(clip, previous) {
     if (!id || run) return;
-    const r = (run = { id, seq: 0, sent: 0, parts: [], queued: 0 });
+    const r = (run = {
+      id,
+      seq: 0,
+      sent: 0,
+      parts: [],
+      queued: 0,
+      clip,
+      seek: 0,
+      events: new AbortController(),
+    });
     el("sources").hidden = true;
     canvas.hidden = false;
     status.textContent = "Подготовка показа…";
@@ -136,20 +156,39 @@ function createDirectBroadcast(api, el) {
     else local.authorize(undefined);
     r.startup = setTimeout(() => fail(r), 5500);
     try {
-      r.audio = new AudioContext({ sampleRate: 48000 });
-      await r.audio.resume();
-      if (run !== r) return;
-      const dest = r.audio.createMediaStreamDestination();
-      if (clip) {
-        const source = r.audio.createMediaElementSource(clip.video);
-        source.connect(dest);
-        source.connect(r.audio.destination);
-        await clip.video.play();
+      let dest;
+      if (previous) {
+        r.audio = previous.audio;
+        r.stream = previous.stream;
+      } else {
+        r.audio = new AudioContext({ sampleRate: 48000 });
+        await r.audio.resume();
         if (run !== r) return;
+        dest = r.audio.createMediaStreamDestination();
+      }
+      if (clip) {
+        if (!previous) {
+          const source = r.audio.createMediaElementSource(clip.video);
+          source.connect(dest);
+          source.connect(r.audio.destination);
+        }
+        r.position = clip.video.currentTime;
+        if (!previous?.paused) await clip.video.play();
+        if (run !== r) return;
+        el("pause").textContent = previous?.paused ? "Продолжить" : "Пауза";
+        el("seek").disabled = false;
+        clip.video.addEventListener(
+          "seeking",
+          () => {
+            r.seek++;
+            r.position = clip.video.currentTime;
+          },
+          { signal: r.events.signal },
+        );
         r.quality = createDirectQuality(clip.video);
         for (const event of ["seeking", "pause", "playing"]) {
           clip.video.addEventListener(event, r.quality.reset, {
-            signal: clip.events.signal,
+            signal: r.events.signal,
           });
         }
         drawVideo(clip.video, r.quality.profile);
@@ -162,8 +201,10 @@ function createDirectBroadcast(api, el) {
         tone.start();
         draw(0);
       }
-      r.stream = canvas.captureStream(clip ? 24 : 15);
-      r.stream.addTrack(dest.stream.getAudioTracks()[0]);
+      if (!previous) {
+        r.stream = canvas.captureStream(clip ? 24 : 15);
+        r.stream.addTrack(dest.stream.getAudioTracks()[0]);
+      }
       const recorder = (r.recorder = new MediaRecorder(r.stream, {
         mimeType: "video/webm;codecs=vp8,opus",
         videoBitsPerSecond: 480000,
@@ -192,7 +233,7 @@ function createDirectBroadcast(api, el) {
       }
       if (clip)
         clip.video.addEventListener("ended", finish, {
-          signal: clip.events.signal,
+          signal: r.events.signal,
         });
       function tick() {
         if (run !== r || r.finished) return;
@@ -218,8 +259,31 @@ function createDirectBroadcast(api, el) {
   };
   window.addEventListener("pagehide", reset);
   return {
-    authorize(grant) {
-      if (id === grant) return;
+    authorize(grant, recovering = false) {
+      if (recovering && run?.clip && !run.finished) {
+        const old = run;
+        suspended = old;
+        id = run = undefined;
+        const video = old.clip.video;
+        old.paused = video.paused;
+        stopEncoder(old);
+        old.parts.length = 0;
+        video.pause();
+        if (!old.paused && !video.seeking && Number.isFinite(old.position))
+          video.currentTime = old.position;
+        el("pause").disabled = el("seek").disabled = true;
+        status.textContent = "Пауза до восстановления связи";
+        return;
+      }
+      if (recovering && suspended) return;
+      if (grant && suspended) {
+        const previous = suspended;
+        suspended = undefined;
+        id = grant;
+        void publish(previous.clip, previous);
+        return;
+      }
+      if (id === grant && !suspended) return;
       reset();
       id = grant;
       local.authorize(grant);

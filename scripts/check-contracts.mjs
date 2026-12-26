@@ -512,6 +512,11 @@ for (const [i, extra] of [
   [1, { name: "a".repeat(33) }],
   [2, { accepted: 1 }],
   [3, { proof: null }],
+  [4, { nonce: "" }],
+  [5, { proof: "bad" }],
+  [6, { nonce: frames[4].nonce }],
+  [7, { proof: null }],
+  [8, { nonce: frames[4].nonce }],
 ])
   assert.equal(admission({ ...frames[i], ...extra }), false);
 console.log("[ok] P2P admission v1");

@@ -16,7 +16,7 @@ export function openP2pGuestWindow({ env, connect = openWire } = {}) {
       ["preview", 2],
       ["appended", 2],
       ["failVideo", 1],
-      ["confirm", 1],
+      ["confirm", 2],
       ["stop", 0],
     ],
     createEntry: (publish, deliver) =>
@@ -41,7 +41,7 @@ export function openP2pHostWindow({
       ["copy", 1],
       ["qr", 1],
       ["revoke", 1],
-      ["wait", 1],
+      ["wait", 2],
       ["sendPart", 3],
       ["failVideo", 1],
       ["decide", 2],

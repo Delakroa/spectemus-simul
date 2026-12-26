@@ -6,9 +6,33 @@ import {
   WINDOW_MS,
   WINDOW_BYTES,
   WINDOW_PARTS,
+  MAX_PARTS,
   packet,
   readPacket,
 } from "./p2p-video-packet.mjs";
+
+// Account across replacement wires, including unacknowledged packets.
+export function createVideoBudget(now = () => performance.now()) {
+  const recent = [];
+  let total = 0,
+    parts = 0;
+  return (n) => {
+    if (!n) return true;
+    const time = now();
+    while (recent.length && recent[0].time <= time - WINDOW_MS)
+      total -= recent.shift().size;
+    if (
+      total + n > WINDOW_BYTES ||
+      recent.length >= WINDOW_PARTS ||
+      parts >= MAX_PARTS
+    )
+      return false;
+    recent.push({ time, size: n });
+    total += n;
+    parts++;
+    return true;
+  };
+}
 
 // A new, non-transferable main-process grant per admitted wire. Only one
 // fragment can be in flight, including the time spent in the guest decoder.
@@ -17,6 +41,8 @@ export function createVideoGate({
   active,
   progress,
   now = () => performance.now(),
+  budget = createVideoBudget(now),
+  onEnd = () => {},
   post,
   deliver,
   abort,
@@ -24,9 +50,7 @@ export function createVideoGate({
 }) {
   const host = role === "host",
     id = randomUUID();
-  const recent = [];
   let seq = 0,
-    total = 0,
     pending,
     closed = false,
     ended = false;
@@ -39,23 +63,21 @@ export function createVideoGate({
     pending?.resolve?.(false);
     pending = undefined;
   }
-  function fail() {
+  function fail(reason = "MEDIA_FAILED") {
     close();
-    abort();
+    abort(reason);
     return false;
   }
-  function budget(n) {
-    if (!n) return true;
-    const time = now();
-    while (recent.length && recent[0].time <= time - WINDOW_MS)
-      total -= recent.shift().size;
-    if (total + n > WINDOW_BYTES || recent.length >= WINDOW_PARTS) return false;
-    recent.push({ time, size: n });
-    total += n;
-    return true;
-  }
   function begin(last, resolve) {
-    pending = { last, resolve, timer: setTimeout(fail, ackMs) };
+    if (last) onEnd();
+    pending = {
+      last,
+      resolve,
+      timer: setTimeout(
+        () => fail(host && !last ? "LINK_LOST" : "MEDIA_FAILED"),
+        ackMs,
+      ),
+    };
     pending.timer.unref();
   }
   function complete() {

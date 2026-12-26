@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { exact, opaque } from "./direct-guest-protocol.mjs";
 import { admissionProofs } from "./p2p-invite.mjs";
 
@@ -137,6 +137,16 @@ export function createAdmission({
   return {
     hello,
     receive: (raw) => guard(() => receive(raw)),
+    recovery() {
+      requireValid(phase === "ADMITTED" && allowed);
+      // Only main has both the invitation proof key and the original private
+      // DTLS transcript (both nonces, name, binding). Never reuse the link.
+      const key = Buffer.from(
+        proof(hash("recovery-v1", requestId)),
+        "base64url",
+      );
+      return recoverySession(key, host, binding);
+    },
     decide(id, accepted) {
       if (
         phase !== "PENDING" ||
@@ -158,6 +168,69 @@ export function createAdmission({
         code,
         requestId: phase === "PENDING" ? requestId : undefined,
         name: host && requestId ? name : undefined,
+      };
+    },
+  };
+}
+
+function recoverySession(key, host, original) {
+  let closed = false;
+  const mac = (purpose, ...fields) =>
+    createHmac("sha256", key)
+      .update(JSON.stringify(["spectemus/p2p/recovery/v1", purpose, ...fields]))
+      .digest();
+  return {
+    discovery: {
+      roomId: mac("topic").subarray(0, 16).toString("hex"),
+      password: mac("discovery").toString("hex"),
+    },
+    close() {
+      closed = true;
+      key.fill(0);
+    },
+    bind(binding) {
+      requireValid(!closed);
+      requireValid(
+        typeof binding === "string" &&
+          /^[a-f0-9]{128}$/.test(binding) &&
+          binding !== original &&
+          binding.slice(0, 64) !== binding.slice(64),
+      );
+      let step = host ? 1 : 0,
+        challenge = host ? nonce() : undefined,
+        reply;
+      const types = ["resume", "answer", "ready", "confirmed"];
+      function tag(i) {
+        return mac(types[i], binding, challenge, ...(i ? [reply] : []));
+      }
+      function frame(i) {
+        const fields = i < 2 ? { nonce: i ? reply : challenge } : {};
+        return packet(types[i], {
+          ...fields,
+          proof: tag(i).toString("base64url"),
+        });
+      }
+      return {
+        hello: host ? frame(0) : undefined,
+        snapshot: () => ({ phase: step === 4 ? "ADMITTED" : "RECOVERING" }),
+        receive(raw) {
+          const i = step;
+          step = -1;
+          requireValid(!closed && i >= 0 && i < 4);
+          const msg = decode(
+            raw,
+            types[i],
+            i < 2 ? ["nonce", "proof"] : ["proof"],
+          );
+          if (i === 0) challenge = msg.nonce;
+          if (i === 1) reply = msg.nonce;
+          requireValid(
+            timingSafeEqual(tag(i), Buffer.from(msg.proof, "base64url")),
+          );
+          if (i === 0) reply = nonce();
+          step = Math.min(4, i + 2);
+          return i < 3 ? frame(i + 1) : undefined;
+        },
       };
     },
   };

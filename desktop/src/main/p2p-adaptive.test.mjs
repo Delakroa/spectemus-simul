@@ -116,6 +116,7 @@ test("early unmute respects buffering, late play failures cannot replace a new s
   const controls = {
     volume: { value: "0.5" },
     sound: {},
+    still: {},
     movie: {},
     movieState: {},
     reserve: {},

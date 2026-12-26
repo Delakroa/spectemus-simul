@@ -37,6 +37,26 @@
     {
       "type": "object",
       "additionalProperties": false,
+      "required": ["schemaVersion", "type"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/$defs/schemaVersion" },
+        "type": { "const": "leave" }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "type", "nonce", "proof"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/$defs/schemaVersion" },
+        "type": { "enum": ["resume", "answer"] },
+        "nonce": { "$ref": "#/$defs/nonce" },
+        "proof": { "$ref": "#/$defs/proof" }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
       "required": ["schemaVersion", "type", "nonce", "signature"],
       "properties": {
         "schemaVersion": {
@@ -103,7 +123,7 @@
           "$ref": "#/$defs/schemaVersion"
         },
         "type": {
-          "const": "receipt"
+          "enum": ["receipt", "ready", "confirmed"]
         },
         "proof": {
           "$ref": "#/$defs/proof"

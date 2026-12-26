@@ -8,5 +8,6 @@ contextBridge.exposeInMainWorld("wire", {
   check: (address) => ipc.invoke("wire:check", address),
   exchange: (command) => ipc.invoke("wire:exchange", command),
   onDecision: (fn) => ipc.once("wire:decision", () => fn()),
+  onLeave: (fn) => ipc.once("wire:leave", () => fn()),
   state: (code) => ipc.send("wire:state", code),
 });

@@ -51,7 +51,8 @@ export function createProbeAccess({
         !Array.isArray(current.addresses) ||
         !current.addresses.length ||
         current.addresses.length > 32 ||
-        !current.addresses.every((ip) => typeof ip === "string" && isIP(ip))
+        !current.addresses.every((ip) => typeof ip === "string" && isIP(ip)) ||
+        (lease && !lease.pinRoute(current.vpn))
       ) {
         close();
         return null;

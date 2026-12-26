@@ -4,7 +4,10 @@ const player = createDirectPlayer(api, el);
 let state;
 function render(next) {
   state = next;
-  player.authorize(next.connection.mediaId);
+  player.authorize(
+    next.connection.mediaId,
+    next.connection.phase === "RECOVERING",
+  );
   const { phase, connection } = state;
   const joining = phase === "connecting";
   el("input").hidden = joining || phase === "review";
@@ -30,7 +33,8 @@ el("preview").onclick = () => {
   el("link").value = "";
   void api.preview(link, el("name").value.trim());
 };
-el("confirm").onclick = () => void api.confirm(state.reviewId);
+el("confirm").onclick = () =>
+  void api.confirm(state.reviewId, el("recover").checked);
 el("stop").onclick = () => void api.stop();
 api.onState(render);
 void api.snapshot().then((next) => {

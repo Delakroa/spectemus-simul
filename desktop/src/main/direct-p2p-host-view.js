@@ -33,7 +33,10 @@ function render(next) {
     state?.phase !== next.phase ||
     state?.connection.phase !== next.connection.phase;
   state = next;
-  broadcast.authorize(next.connection.mediaId);
+  broadcast.authorize(
+    next.connection.mediaId,
+    next.connection.phase === "RECOVERING",
+  );
   if (changed) {
     request++;
     el("notice").textContent = "";
@@ -49,6 +52,7 @@ function render(next) {
       "REQUEST",
       "PENDING",
       "RECEIPT",
+      "RECOVERING",
       "ADMITTED",
     ].includes(c.phase);
     el("connection").textContent =
@@ -58,11 +62,12 @@ function render(next) {
     el("compare").textContent =
       c.phase === "PENDING" ? c.name + " · " + comparison(c.code) : "";
     el("cancel").hidden = !busy || ["PENDING", "RECEIPT"].includes(c.phase);
-    el("cancel").textContent =
-      c.phase === "ADMITTED" ? "Отключить гостя" : "Остановить поиск";
+    el("cancel").textContent = ["ADMITTED", "RECOVERING"].includes(c.phase)
+      ? "Отключить гостя"
+      : "Остановить поиск";
     el("issue").hidden = el("issue").hidden || c.phase === "PENDING";
   }
-  const watching = state.connection.phase === "ADMITTED";
+  const watching = ["ADMITTED", "RECOVERING"].includes(state.connection.phase);
   el("time").hidden = !watching && !state.inviteId;
   const seconds = watching ? state.roomSecondsLeft : state.secondsLeft;
   el("time").textContent =
@@ -119,7 +124,7 @@ el("hide").onclick = () => {
   showQr(false);
   el("qr").focus();
 };
-el("wait").onclick = () => void api.wait(state.inviteId);
+el("wait").onclick = () => void api.wait(state.inviteId, el("recover").checked);
 el("allow").onclick = () => void api.decide(state.connection.requestId, true);
 el("deny").onclick = () => void api.decide(state.connection.requestId, false);
 el("cancel").onclick = () => void api.cancel();

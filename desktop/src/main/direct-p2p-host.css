@@ -39,6 +39,14 @@ canvas {
 #code {
   text-align: center;
 }
+#recover {
+  width: auto;
+}
+label:has(#recover) {
+  display: block;
+  margin-bottom: 0.75rem;
+}
+#still,
 #video,
 #localPreview video,
 #previewVideo {

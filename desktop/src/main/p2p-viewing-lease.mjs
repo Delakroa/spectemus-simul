@@ -11,6 +11,7 @@ export function createViewingLease(
   let time = 0,
     tick = monotonic();
   let until = IDLE_MS,
+    requireVpn = false,
     closed = false,
     timer;
   function elapsed() {
@@ -33,6 +34,14 @@ export function createViewingLease(
   check();
   return {
     hardDeadline: started + VIEWING_LIMIT_MS,
+    get requireVpn() {
+      return requireVpn;
+    },
+    pinRoute(vpn) {
+      if (requireVpn && !vpn) return false;
+      if (vpn) requireVpn = true;
+      return true;
+    },
     active: () => valid(elapsed()),
     progress() {
       const time = elapsed();

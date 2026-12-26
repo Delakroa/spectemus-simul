@@ -53,11 +53,17 @@
             Узлы знакомства и STUN увидят ваш IP. Имя будет отправлено хосту по
             прямому каналу.
           </p>
+          <label
+            ><input id="recover" type="checkbox" checked /> При обрыве показа
+            автоматически повторить поиск через эти узлы на текущем маршруте
+            ОС.</label
+          >
           <button id="confirm">Отпечаток совпадает · Запросить вход</button>
         </div>
         <p id="compare" hidden></p>
         <div id="movie" hidden>
           <video id="video" muted playsinline disablepictureinpicture></video>
+          <canvas id="still" hidden></canvas>
           <p role="status" id="movieState"></p>
           <p id="reserve"></p>
           <div class="actions">

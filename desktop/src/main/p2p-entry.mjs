@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createVideoGate } from "./p2p-video-gate.mjs";
+import { createVideoGate, createVideoBudget } from "./p2p-video-gate.mjs";
 import { createViewingLease } from "./p2p-viewing-lease.mjs";
 import { createP2pHostRoom } from "./p2p-host-room.mjs";
 import { parseP2pInvitation, p2pDiscovery } from "./p2p-invite.mjs";
@@ -30,44 +30,106 @@ function controller({
   }
   function stop(reason = "OFF") {
     const old = current;
+    const departing =
+      reason === "OFF" &&
+      connection.phase === "ADMITTED" &&
+      old?.session.recover;
     current = undefined;
     connection = { phase: reason };
-    old?.lease.close();
+    clearTimeout(old?.retry);
+    old?.session.recovery?.close();
     old?.media?.close();
+    if (departing && old.wire?.leave?.()) return;
+    old?.session.lease.close();
     old?.wire?.close();
   }
-  function start(config, bind) {
+  function start(config, bind, recover) {
     if (disposed || current) return;
-    const run = {};
-    run.lease = createViewingLease(() => {
-      if (current !== run) return;
+    const session = {
+      recover,
+      role: config.role,
+      budget: createVideoBudget(),
+      attempts: 0,
+    };
+    session.lease = createViewingLease(() => {
+      if (current?.session !== session) return;
       stop("TIMEOUT");
       notify();
     });
+    launch(session, config, bind, false);
+  }
+  function launch(session, config, bind, resuming) {
+    const run = { session };
+    const { lease } = session;
     function active() {
       return (
         current === run &&
         connection.phase === "ADMITTED" &&
-        run.lease.active() &&
+        lease.active() &&
         roomOpen() &&
         current === run
       );
     }
     current = run;
-    connection = { phase: "SEARCHING" };
+    connection = { phase: resuming ? "RECOVERING" : "SEARCHING" };
     notify();
     if (current !== run) return;
     function onClose(reason) {
       if (current !== run) return;
       const declined = connection.phase === "DECLINED";
-      current = undefined;
-      run.lease.close();
-      run.media?.close();
-      connection = { phase: declined ? "DECLINED" : reason };
+      const transient =
+        [
+          "LINK_LOST",
+          "ROUTE_CHANGED",
+          "NO_PATH",
+          "NO_PEER_ROUTE",
+          "NOT_DIRECT",
+        ].includes(reason) ||
+        (resuming && reason === "DENIED");
+      if (
+        transient &&
+        session.playing &&
+        session.recovery &&
+        session.attempts < 8 &&
+        lease.active() &&
+        roomOpen() &&
+        current === run
+      ) {
+        const waiting = { session };
+        current = waiting;
+        connection = { phase: "RECOVERING" };
+        // Publish the pause before settling the previous renderer's pending send.
+        notify();
+        run.media?.close();
+        run.wire?.close();
+        if (current !== waiting) return;
+        const delay = Math.min(8000, 750 * 2 ** session.attempts++);
+        waiting.retry = setTimeout(() => {
+          if (current !== waiting) return;
+          if (!lease.active() || !roomOpen()) {
+            if (current === waiting) {
+              stop("TIMEOUT");
+              notify();
+            }
+            return;
+          }
+          if (current !== waiting) return;
+          launch(
+            session,
+            { role: session.role, ...session.recovery.discovery },
+            session.recovery.bind,
+            true,
+          );
+        }, delay);
+        waiting.retry.unref();
+        return;
+      }
+      if (current !== run) return;
+      stop(declined ? "DECLINED" : reason);
       notify();
     }
     function exchange(command) {
-      if (current !== run || !run.lease.active()) throw Error("CLOSED");
+      if (current !== run || !lease.active()) throw Error("CLOSED");
       let reply;
       if (
         exact(command, ["kind", "binding"]) &&
@@ -96,18 +158,24 @@ function controller({
       connection = run.auth.snapshot();
       if (connection.phase === "ADMITTED") {
         if (!active()) throw Error("EXPIRED");
+        if (session.recover && !resuming)
+          session.recovery = run.auth.recovery();
         run.media = createVideoGate({
           role: config.role,
           active,
-          progress: () => active() && run.lease.progress(),
+          budget: session.budget,
+          progress() {
+            if (!active() || !lease.progress()) return false;
+            session.playing = true;
+            session.attempts = 0;
+            return true;
+          },
+          onEnd: () => {
+            session.playing = false;
+          },
           post: (frame) => run.wire.post(frame),
           deliver,
-          abort: () => {
-            if (current === run) {
-              stop("MEDIA_FAILED");
-              notify();
-            }
-          },
+          abort: onClose,
         });
         connection = { ...connection, mediaId: run.media.id };
         run.wire.enableMedia();
@@ -123,7 +191,7 @@ function controller({
     try {
       run.wire = connect({
         config,
-        lease: run.lease,
+        lease,
         env,
         onClose,
         exchange,
@@ -206,12 +274,14 @@ export function createHostEntry(options) {
       roomState = room.snapshot();
       return snapshot();
     },
-    wait(id) {
+    wait(id, recover = false) {
       if (session.active()) return;
       const credentials = room.discovery(id);
       if (credentials)
-        session.start({ role: "host", ...credentials }, (binding) =>
-          room.bind(id, binding),
+        session.start(
+          { role: "host", ...credentials },
+          (binding) => room.bind(id, binding),
+          recover === true,
         );
     },
     cancel() {
@@ -268,7 +338,7 @@ export function createGuestEntry(options) {
         reset("invalid");
       }
     },
-    confirm(id) {
+    confirm(id, recover = false) {
       if (disposed || !pending || pending.id !== id) return;
       const { link, hostFingerprint, name } = pending;
       pending = undefined;
@@ -278,8 +348,10 @@ export function createGuestEntry(options) {
           expectedHostFingerprint: hostFingerprint,
         });
         phase = "connecting";
-        session.start({ role: "guest", ...p2pDiscovery(invite) }, (binding) =>
-          createAdmission({ invite, binding, name }),
+        session.start(
+          { role: "guest", ...p2pDiscovery(invite) },
+          (binding) => createAdmission({ invite, binding, name }),
+          recover === true,
         );
       } catch {
         reset("expired");

@@ -1,0 +1,295 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { createGuestEntry, createHostEntry } from "./p2p-entry.mjs";
+import { createDirectHostIdentity } from "./direct-invite.mjs";
+import { createProbeAccess } from "./p2p-access.mjs";
+import { createViewingLease } from "./p2p-viewing-lease.mjs";
+import { createVideoGate, createVideoBudget } from "./p2p-video-gate.mjs";
+import { MAX_PAYLOAD, WINDOW_BYTES } from "./p2p-video-packet.mjs";
+const fresh = () => randomBytes(64).toString("hex");
+
+async function setup(t, auto = true) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const wires = { host: [], guest: [] },
+    states = [];
+  let link;
+  const connect = (options) => {
+    const wire = {
+      ...options,
+      frames: [],
+      post(bytes) {
+        this.frames.push(bytes);
+      },
+      enableMedia() {
+        this.enabled = true;
+      },
+      decide() {},
+      close() {
+        this.closed = true;
+      },
+    };
+    wires[options.config.role].push(wire);
+    return wire;
+  };
+  const publish = (state) => states.push(state);
+  const host = createHostEntry({
+    publish,
+    connect,
+    loadIdentity: createDirectHostIdentity,
+    writeClipboard: (text) => (link = text),
+  });
+  const guest = createGuestEntry({ publish, connect, deliver() {} });
+  t.after(() => {
+    host.dispose();
+    guest.dispose();
+  });
+  await host.start();
+  const { inviteId } = host.snapshot();
+  host.copy(inviteId);
+  guest.preview(link, "Гость");
+  guest.confirm(guest.snapshot().reviewId, auto);
+  host.wait(inviteId, auto);
+  const pair = () => [wires.host.at(-1), wires.guest.at(-1)];
+  const bind = (wire, binding) => wire.exchange({ kind: "bind", binding });
+  const frame = (wire, data) => wire.exchange({ kind: "frame", data });
+  function admit(initial = false) {
+    const [h, g] = pair(),
+      binding = fresh();
+    bind(g, binding);
+    const request = frame(g, bind(h, binding));
+    let decision = frame(h, request);
+    if (initial) {
+      host.decide(host.snapshot().connection.requestId, true);
+      decision = h.exchange({ kind: "decision" });
+    }
+    assert(!h.enabled && !g.enabled);
+    const receipt = frame(g, decision);
+    assert(!h.enabled);
+    frame(h, receipt);
+    assert(h.permit() && g.permit());
+    return { binding, request, decision, receipt };
+  }
+  const send = async (seq = 0) => {
+    const [h, g] = pair();
+    const pending = host.sendPart(
+      host.snapshot().connection.mediaId,
+      seq,
+      Uint8Array.of(42),
+    );
+    assert(g.receive(h.frames.shift()));
+    assert(guest.appended(guest.snapshot().connection.mediaId, seq));
+    assert(h.receive(g.frames.shift()));
+    assert(await pending);
+  };
+  function drop() {
+    const [h, g] = pair();
+    h.onClose("LINK_LOST");
+    g.onClose("ROUTE_CHANGED");
+    assert(!h.permit() && !g.permit());
+  }
+  const advance = (ms) => t.mock.timers.tick(ms);
+  return {
+    host,
+    guest,
+    pair,
+    admit,
+    send,
+    drop,
+    advance,
+    bind,
+    frame,
+    wires,
+    states,
+    link,
+  };
+}
+
+test("rejoin twice after invite expiry, keep the same lease and reject old media grants", async (t) => {
+  const b = await setup(t);
+  b.admit(true);
+  const [first] = b.pair();
+  const id = b.host.snapshot().connection.mediaId;
+  for (let i = 0; i < 22; i++) {
+    b.advance(30000);
+    await b.send(i);
+  }
+  for (let i = 0; i < 2; i++) {
+    b.drop();
+    assert.equal(b.host.snapshot().connection.phase, "RECOVERING");
+    b.advance(750);
+    const [h, g] = b.pair();
+    assert.equal(h.lease, first.lease);
+    assert.notEqual(h.config.roomId, first.config.roomId);
+    assert.notEqual(h.config.password, first.config.password);
+    assert.equal(h.config.password, g.config.password);
+    assert(!h.permit());
+    assert(!b.host.sendPart(id, 0, Uint8Array.of(42)));
+    b.admit();
+    first.onClose("INVALID_RESPONSE");
+    assert(!JSON.stringify(b.states).includes(h.config.password));
+    assert(!JSON.stringify(b.states).includes(b.link));
+    await b.send();
+  }
+});
+
+test("recovery requires consent, a confirmed data part and a live connection", async (t) => {
+  for (const mode of ["disabled", "pending", "idle", "ended", "invalid"]) {
+    await t.test(mode, async (t) => {
+      const b = await setup(t, mode !== "disabled");
+      if (mode !== "pending") b.admit(true);
+      if (!["pending", "idle"].includes(mode)) await b.send();
+      const [h] = b.pair();
+      if (mode === "ended") {
+        const end = b.host.sendPart(
+          b.host.snapshot().connection.mediaId,
+          1,
+          new Uint8Array(),
+        );
+        b.drop();
+        assert.equal(await end, false);
+      } else if (mode === "invalid") h.onClose("INVALID_RESPONSE");
+      else b.drop();
+      b.advance(5000);
+      assert.equal(b.wires.host.length, 1);
+      assert.notEqual(b.host.snapshot().connection.phase, "RECOVERING");
+    });
+  }
+});
+
+test("a previous channel, replay or a substituted response cannot reopen media", async (t) => {
+  for (const mode of ["original", "binding", "replay", "tamper", "late"]) {
+    await t.test(mode, async (t) => {
+      const b = await setup(t);
+      const first = b.admit(true);
+      await b.send();
+      b.drop();
+      b.advance(750);
+      const previous = b.admit();
+      await b.send();
+      b.drop();
+      b.advance(750);
+      const [h, g] = b.pair();
+      if (mode === "original") {
+        assert.throws(() => b.bind(h, first.binding));
+      } else {
+        const channel = mode === "replay" ? previous.binding : fresh();
+        const hello = b.bind(h, channel);
+        b.bind(g, mode === "binding" ? fresh() : channel);
+        if (mode === "binding") assert.throws(() => b.frame(g, hello));
+        if (mode === "replay")
+          assert.throws(() => b.frame(h, previous.request));
+        if (mode === "tamper")
+          assert.throws(() =>
+            b.frame(h, b.frame(g, hello).replace("answer", "resume")),
+          );
+        if (mode === "late") {
+          const confirm = b.frame(g, b.frame(h, b.frame(g, hello)));
+          b.host.cancel();
+          assert.throws(() => b.frame(h, confirm));
+        }
+      }
+      assert(!h.enabled && !h.permit());
+    });
+  }
+});
+test("cancel, room closure and disposal cancel pending recovery and stale callbacks", async (t) => {
+  for (const mode of ["cancel", "stop", "dispose"]) {
+    await t.test(mode, async (t) => {
+      const b = await setup(t);
+      b.admit(true);
+      await b.send();
+      const [h] = b.pair();
+      const pending = b.host.sendPart(
+        b.host.snapshot().connection.mediaId,
+        1,
+        Uint8Array.of(1),
+      );
+      b.drop();
+      assert.equal(await pending, false);
+      b.host[mode]();
+      b.advance(2000);
+      assert.equal(b.wires.host.length, 1);
+      assert(!h.permit());
+    });
+  }
+});
+test("retry does not renew the media lease even if both parties reauthenticate", async (t) => {
+  const b = await setup(t);
+  b.admit(true);
+  await b.send();
+  b.advance(20000);
+  b.drop();
+  b.advance(750);
+  b.admit();
+  // The fake wall clock jumps; monotonic time also advances during setup.
+  // Cross the last data deadline but not a fresh 60 s from re-admission.
+  b.advance(39250);
+  b.advance(1000);
+  assert.equal(b.host.snapshot().connection.phase, "TIMEOUT");
+  assert.equal(b.guest.snapshot().connection.phase, "TIMEOUT");
+  assert(!b.pair()[0].permit());
+});
+
+test("replacing an access observer may change networks but cannot shed an observed VPN", async (t) => {
+  const lease = createViewingLease(() => assert.fail("expired"));
+  t.after(lease.close);
+  const check = (signature, vpn) =>
+    createProbeAccess({
+      env: { SPECTEMUS_P2P_PROBE: "1" },
+      consent: true,
+      lease,
+      expiresAt: lease.hardDeadline,
+      observeRoute: () => ({
+        signature,
+        verified: true,
+        vpn,
+        addresses: ["192.0.2.1"],
+      }),
+    }).check();
+  assert(await check("home", false));
+  assert(await check("phone", false));
+  assert(await check("tunnel", true));
+  assert.equal(lease.requireVpn, true);
+  assert.equal(await check("home", false), null);
+  assert(await check("next-tunnel", true));
+});
+test("a fresh video id does not reset the rolling byte limit", async () => {
+  const budget = createVideoBudget(() => 0);
+  const make = () =>
+    createVideoGate({
+      role: "host",
+      budget,
+      active: () => true,
+      progress: () => true,
+      post() {},
+      abort() {},
+    });
+  const bytes = new Uint8Array(MAX_PAYLOAD);
+  for (let i = 0; i < WINDOW_BYTES / MAX_PAYLOAD; i++) {
+    const gate = make();
+    const part = gate.send(gate.id, 0, bytes);
+    assert(part instanceof Promise);
+    gate.close();
+    assert.equal(await part, false);
+  }
+  const gate = make();
+  assert.equal(gate.send(gate.id, 0, bytes), false);
+});
+test("no path: retries back off and stop without a fresh lease", async (t) => {
+  const b = await setup(t);
+  b.admit(true);
+  await b.send();
+  b.drop();
+  for (const ms of [750, 1500, 3000, 6000, 8000, 8000, 8000, 8000]) {
+    const count = b.wires.host.length;
+    b.advance(ms - 1);
+    assert.equal(b.wires.host.length, count);
+    b.advance(1);
+    assert.equal(b.wires.host.length, count + 1);
+    b.pair()[0].onClose("DENIED");
+  }
+  b.advance(10000);
+  assert.equal(b.wires.host.length, 9);
+  assert.equal(b.host.snapshot().connection.phase, "DENIED");
+});

@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld("spectemusP2pGuest", {
   failVideo: (id) => ipc.invoke("direct-p2p-guest:failVideo", id),
   snapshot: () => ipc.invoke("direct-p2p-guest:snapshot"),
   preview: (link, name) => ipc.invoke("direct-p2p-guest:preview", link, name),
-  confirm: (id) => ipc.invoke("direct-p2p-guest:confirm", id),
+  confirm: (id, recover) => ipc.invoke("direct-p2p-guest:confirm", id, recover),
   stop: () => ipc.invoke("direct-p2p-guest:stop"),
   onState: (fn) =>
     ipc.on("direct-p2p-guest:state", (_event, state) => fn(state)),
