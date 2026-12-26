@@ -347,6 +347,14 @@ class HostIdentity {
   createP2pInvitation(options) {
     return signP2pInvitation(this.#privateKey, options);
   }
+  signP2pAdmission(hash) {
+    if (!Buffer.isBuffer(hash) || hash.length !== 32) invalid();
+    return sign(
+      null,
+      Buffer.concat([Buffer.from("spectemus/admission/v1\0"), hash]),
+      this.#privateKey,
+    ).toString("base64url");
+  }
   createInvitation(options, settings = {}) {
     return guarded(() => {
       recordWithKeys(settings, [], ["now"]);

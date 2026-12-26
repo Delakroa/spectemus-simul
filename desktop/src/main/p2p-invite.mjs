@@ -1,5 +1,6 @@
 import {
   createHash,
+  createHmac,
   createPublicKey,
   hkdfSync,
   randomBytes,
@@ -98,7 +99,7 @@ function read(url) {
     )
   )
     invalid();
-  return { payload, hostFingerprint: digest(der).toString("base64url") };
+  return { payload, hostFingerprint: digest(der).toString("base64url"), key };
 }
 
 function active(info, now) {
@@ -137,6 +138,7 @@ export function parseP2pInvitation(
     if (expectedHostFingerprint !== hostFingerprint)
       throw Error("P2P_HOST_MISMATCH");
     verified.set(summary, {
+      key: parsed.key,
       digest: digest(url),
       capability: payload.guestCapability,
     });
@@ -165,6 +167,49 @@ export function p2pDiscovery(invite, now = Date.now) {
 }
 
 // Main-only, never accept a renderer-supplied summary as proof of ownership.
+export function admissionProofs(invite, binding, now = Date.now) {
+  const grant = verified.get(invite);
+  if (
+    !grant ||
+    typeof binding !== "string" ||
+    !/^[a-f0-9]{128}$/.test(binding) ||
+    binding.slice(0, 64) === binding.slice(64)
+  )
+    invalid();
+  active(invite, now);
+  const key = hkdfSync(
+    "sha256",
+    Buffer.from(grant.capability, "base64url"),
+    grant.digest,
+    "spectemus/admission/guest/v1",
+    32,
+  );
+  return {
+    hash(...fields) {
+      active(invite, now);
+      return digest(
+        JSON.stringify([
+          "spectemus/p2p/v1",
+          grant.digest.toString("hex"),
+          binding,
+          ...fields,
+        ]),
+      );
+    },
+    proof(hash) {
+      return createHmac("sha256", key).update(hash).digest("base64url");
+    },
+    verify(hash, signature) {
+      return verify(
+        null,
+        Buffer.concat([Buffer.from("spectemus/admission/v1\0"), hash]),
+        grant.key,
+        Buffer.from(signature, "base64url"),
+      );
+    },
+  };
+}
+
 export function sameP2pInvitation(a, b) {
   const left = verified.get(a),
     right = verified.get(b);

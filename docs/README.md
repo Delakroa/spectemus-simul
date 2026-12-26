@@ -37,18 +37,18 @@
 - [SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md](SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md) —
   отдельное окно гостя, подтверждение отпечатка и восстановление сессии
   без повторного использования ссылки; без host startup и media.
+- [SPS-756_P2P_GUEST_ADMISSION.md](SPS-756_P2P_GUEST_ADMISSION.md) —
+  эксперимент: вход гостя с проверкой хоста и явным допуском на прямом канале.
+- [SPS-754_P2P_NETWORK_ROUTE.md](SPS-754_P2P_NETWORK_ROUTE.md) —
+  проверка системного маршрута для прямого подключения.
+- [SPS-753_DIRECT_P2P_TRANSPORT.md](SPS-753_DIRECT_P2P_TRANSPORT.md) —
+  транспортный стенд WebRTC без видео.
 - [SPS-755_P2P_HOST_INVITATION.md](SPS-755_P2P_HOST_INVITATION.md) —
   экспериментальное создание P2P-комнаты хостом, одноразовая ссылка и QR-код
   без адреса, порта, допуска гостя или показа фильма.
 - [SPS-750_NATIVE_DIRECT_HOST_ROOM.md](SPS-750_NATIVE_DIRECT_HOST_ROOM.md) —
   явный запуск прямой комнаты хостом, локальный TLS, одноразовые приглашения
   и отдельный отпечаток ключа; без внешних служб и передачи фильма.
-- [SPS-754_P2P_NETWORK_ROUTE.md](SPS-754_P2P_NETWORK_ROUTE.md) —
-  проверка системного маршрута на Mac и Windows перед прямым обменом,
-  отказ при смене сети и локальная проверка без изменения настроек.
-- [SPS-753_DIRECT_P2P_TRANSPORT.md](SPS-753_DIRECT_P2P_TRANSPORT.md) —
-  отдельная проверка прямого канала WebRTC между двумя клиентами Electron,
-  без подключения к пользовательскому интерфейсу и без передачи фильма.
 - [SPS-738_DIRECT_REACHABILITY_GATE.md](SPS-738_DIRECT_REACHABILITY_GATE.md) —
   проверка прямой доступности без внешних сервисов и изменения роутера;
   ограниченная HTTP-проба не является защищённой комнатой.

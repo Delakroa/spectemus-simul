@@ -1,0 +1,228 @@
+import { randomUUID } from "node:crypto";
+import { createP2pHostRoom } from "./p2p-host-room.mjs";
+import { parseP2pInvitation, p2pDiscovery } from "./p2p-invite.mjs";
+import { createAdmission, validGuestName } from "./p2p-admission.mjs";
+import { exact } from "./direct-guest-protocol.mjs";
+
+// A wire belongs to one attempt. Late callbacks (including an old click on
+// "Approve") must not approve or tear down its successor.
+function controller({ env, connect, publish, snapshot }) {
+  let current,
+    connection = { phase: "OFF" },
+    disposed = false;
+  function notify() {
+    if (disposed) return;
+    try {
+      publish(snapshot());
+    } catch {
+      disposed = true;
+      stop();
+    }
+  }
+  function stop(reason = "OFF") {
+    const old = current;
+    current = undefined;
+    connection = { phase: reason };
+    old?.wire?.close();
+  }
+  function start(config, bind) {
+    if (disposed || current) return;
+    const run = {};
+    current = run;
+    connection = { phase: "SEARCHING" };
+    notify();
+    if (current !== run) return;
+    function onClose(reason) {
+      if (current !== run) return;
+      const declined = connection.phase === "DECLINED";
+      current = undefined;
+      connection = { phase: declined ? "DECLINED" : reason };
+      notify();
+    }
+    function exchange(command) {
+      if (current !== run) throw Error("CLOSED");
+      let reply;
+      if (
+        exact(command, ["kind", "binding"]) &&
+        command.kind === "bind" &&
+        !run.auth
+      ) {
+        run.auth = bind(command.binding);
+        reply = run.auth.hello;
+      } else if (
+        exact(command, ["kind", "data"]) &&
+        command.kind === "frame" &&
+        run.auth
+      ) {
+        reply = run.auth.receive(command.data);
+      } else if (
+        exact(command, ["kind"]) &&
+        command.kind === "decision" &&
+        run.choice
+      ) {
+        const { id, accepted } = run.choice;
+        run.choice = undefined;
+        reply = run.auth.decide(id, accepted);
+        if (!reply) throw Error("DENIED");
+      } else throw Error("DENIED");
+      if (current !== run) throw Error("CLOSED");
+      connection = run.auth.snapshot();
+      notify();
+      if (current !== run) throw Error("CLOSED");
+      if (connection.phase === "DECLINED" && config.role === "host")
+        setImmediate(() => {
+          if (current === run) run.wire.close();
+        });
+      return reply;
+    }
+    try {
+      run.wire = connect({ config, env, onClose, exchange });
+      if (current !== run) run.wire.close();
+    } catch {
+      onClose("DENIED");
+    }
+  }
+  return {
+    active: () => !!current,
+    state: () => connection,
+    start,
+    stop,
+    notify,
+    dispose() {
+      disposed = true;
+      stop();
+    },
+    decide(id, accepted) {
+      if (
+        !current ||
+        current.choice ||
+        connection.phase !== "PENDING" ||
+        id !== connection.requestId ||
+        typeof accepted !== "boolean"
+      )
+        return;
+      current.choice = { id, accepted };
+      current.wire.decide();
+    },
+  };
+}
+
+export function createHostEntry(options) {
+  let roomState;
+  function snapshot() {
+    return { ...roomState, connection: session.state() };
+  }
+  const session = controller({ ...options, snapshot });
+  const room = createP2pHostRoom({
+    ...options,
+    publish: (next) => {
+      if (
+        next.phase !== "used" &&
+        (next.inviteId !== roomState.inviteId ||
+          ["idle", "closed", "failed", "creating"].includes(next.phase))
+      )
+        session.stop();
+      roomState = next;
+      session.notify();
+    },
+  });
+  roomState = room.snapshot();
+  return {
+    start: room.start,
+    issue: room.issue,
+    revoke: room.revoke,
+    copy: room.copy,
+    qr: room.qr,
+    stop: room.stop,
+    decide: session.decide,
+    snapshot() {
+      room.snapshot();
+      return snapshot();
+    },
+    wait(id) {
+      if (session.active()) return;
+      const credentials = room.discovery(id);
+      if (credentials)
+        session.start({ role: "host", ...credentials }, (binding) =>
+          room.bind(id, binding),
+        );
+    },
+    cancel() {
+      session.stop();
+      session.notify();
+    },
+    dispose() {
+      session.dispose();
+      room.dispose();
+    },
+  };
+}
+
+export function createGuestEntry(options) {
+  let pending,
+    phase = "input",
+    timer,
+    disposed = false;
+  function snapshot() {
+    return {
+      phase,
+      reviewId: pending?.id,
+      hostFingerprint: pending?.hostFingerprint,
+      connection: session.state(),
+    };
+  }
+  const session = controller({ ...options, snapshot });
+  function reset(next = "input") {
+    clearTimeout(timer);
+    pending = undefined;
+    session.stop();
+    phase = next;
+    session.notify();
+  }
+  return {
+    snapshot,
+    preview(link, name) {
+      if (disposed || session.active()) return;
+      if (!validGuestName(name)) return reset("badName");
+      try {
+        const { hostFingerprint, expiresAt } = parseP2pInvitation(link);
+        clearTimeout(timer);
+        pending = { id: randomUUID(), link, name, hostFingerprint };
+        phase = "review";
+        timer = setTimeout(
+          () => reset("expired"),
+          Math.max(0, expiresAt * 1000 - Date.now()),
+        );
+        timer.unref();
+        session.notify();
+      } catch {
+        reset("invalid");
+      }
+    },
+    confirm(id) {
+      if (disposed || !pending || pending.id !== id) return;
+      const { link, hostFingerprint, name } = pending;
+      pending = undefined;
+      clearTimeout(timer);
+      try {
+        const invite = parseP2pInvitation(link, {
+          expectedHostFingerprint: hostFingerprint,
+        });
+        phase = "connecting";
+        session.start({ role: "guest", ...p2pDiscovery(invite) }, (binding) =>
+          createAdmission({ invite, binding, name }),
+        );
+      } catch {
+        reset("expired");
+      }
+    },
+    stop() {
+      reset();
+    },
+    dispose() {
+      disposed = true;
+      session.dispose();
+      reset();
+    },
+  };
+}

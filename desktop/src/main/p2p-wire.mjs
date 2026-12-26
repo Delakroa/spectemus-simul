@@ -1,0 +1,136 @@
+import { BrowserWindow } from "electron";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createRoutedProbeAccess } from "./p2p-route.mjs";
+import { createProbeAccess } from "./p2p-access.mjs";
+import * as network from "./p2p-network.mjs";
+
+const pageFile = fileURLToPath(
+  new URL("../../dist/p2p-wire.html", import.meta.url),
+);
+const preload = fileURLToPath(
+  new URL("./p2p-wire-preload.cjs", import.meta.url),
+);
+
+// This isolated, non-visible page is the only renderer with WebRTC access.
+// No UI IPC is registered here and no capability or signing key leaves main.
+export function openWire(
+  { config, exchange, onClose, env },
+  { page = pageFile, origins = network.SIGNAL, accessForSession } = {},
+) {
+  const window = new BrowserWindow({
+    show: false,
+    webPreferences: {
+      preload,
+      partition: "p2p-wire-" + randomUUID(),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      devTools: false,
+      backgroundThrottling: false,
+      spellcheck: false,
+    },
+  });
+  const wc = window.webContents;
+  const url = pathToFileURL(page).href;
+  const script = new URL("./p2p-wire.js", url).href;
+  let closed = false,
+    configured = false,
+    access,
+    ready = false;
+  function finish(reason) {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timeout);
+    access?.close();
+    session.webRequest.onBeforeRequest(null);
+    if (!window.isDestroyed()) window.destroy();
+    onClose(reason);
+  }
+  const timeout = setTimeout(() => finish("TIMEOUT"), 60000);
+  const session = wc.session;
+  try {
+    wc.setWebRTCIPHandlingPolicy("default_public_and_private_interfaces");
+    session.setPermissionCheckHandler(() => false);
+    session.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
+    wc.setWindowOpenHandler(() => ({ action: "deny" }));
+    for (const event of [
+      "will-frame-navigate",
+      "will-redirect",
+      "will-attach-webview",
+    ])
+      wc.on(event, (e) => e.preventDefault());
+    wc.once("render-process-gone", () => finish("LINK_LOST"));
+    window.once("closed", () => finish("LINK_LOST"));
+    session.webRequest.onBeforeRequest((d, cb) => {
+      const allow =
+        d.url === url ||
+        d.url === script ||
+        origins.some((origin) => d.url === origin + "/");
+      cb({ cancel: !allow });
+    });
+    access = accessForSession
+      ? accessForSession(session)
+      : createRoutedProbeAccess(createProbeAccess, {
+          session,
+          network,
+          consent: true,
+          env,
+          expiresAt: Date.now() + 60000,
+        });
+    if (!access) throw Error("DISABLED");
+    const trusted = (e) =>
+      !closed && e.senderFrame === wc.mainFrame && e.senderFrame?.url === url;
+    wc.ipc.handle("wire:config", (e) => {
+      if (!trusted(e) || configured) throw Error("DENIED");
+      configured = true;
+      return config;
+    });
+    wc.ipc.handle("wire:check", (e, ip) =>
+      trusted(e) ? access.check(ip) : null,
+    );
+    wc.ipc.on("wire:state", (e, code) => {
+      if (!trusted(e)) return;
+      if (code === "DIRECT") {
+        ready = true;
+        return;
+      }
+      if (!["SEARCHING", "CHECKING"].includes(code))
+        finish(
+          [
+            "ROUTE_CHANGED",
+            "NOT_DIRECT",
+            "DENIED",
+            "NO_PATH",
+            "INVALID_RESPONSE",
+            "NO_DTLS",
+            "NO_CERTIFICATE",
+            "SAME_CERTIFICATE",
+            "NO_PEER_ROUTE",
+          ].includes(code)
+            ? code
+            : "LINK_LOST",
+        );
+    });
+    wc.ipc.handle("wire:exchange", (e, command) => {
+      try {
+        if (!trusted(e) || !ready) throw Error("DENIED");
+        return exchange(command) ?? null;
+      } catch {
+        queueMicrotask(() => finish("INVALID_RESPONSE"));
+        throw Error("DENIED");
+      }
+    });
+    void window.loadFile(page).catch(() => finish("DENIED"));
+  } catch {
+    finish("DENIED");
+    throw Error("DENIED");
+  }
+  return {
+    close: () => finish("CLOSED"),
+    decide() {
+      if (closed || !ready || wc.isDestroyed()) return finish("LINK_LOST");
+      wc.send("wire:decision");
+    },
+  };
+}

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Spectemus Simul · Вход гостя</title>
+    <link rel="stylesheet" href="direct-guest.css" />
+    <link rel="stylesheet" href="direct-p2p-host.css" />
+    <script defer src="direct-p2p-status.js"></script>
+    <script defer src="direct-p2p-guest-view.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <p class="eyebrow">SPECTEMUS SIMUL · ГОСТЬ · ЭКСПЕРИМЕНТ</p>
+        <h1>Вход по приглашению</h1>
+        <p>Проверка допуска на одну минуту. Фильм пока не передаётся.</p>
+      </header>
+      <section>
+        <h2 role="status" id="status">Приглашение хоста</h2>
+        <div id="input">
+          <label for="name">Ваше имя</label>
+          <input
+            id="name"
+            autocomplete="off"
+            maxlength="32"
+            placeholder="Например, Анна"
+          />
+          <label for="link">Приватная ссылка</label>
+          <input
+            id="link"
+            autocomplete="off"
+            type="password"
+            maxlength="800"
+            placeholder="Вставьте ссылку от хоста"
+          />
+          <button id="preview">Проверить ссылку</button>
+        </div>
+        <div id="review" hidden>
+          <p>
+            Сравните этот отпечаток с тем, что видит хост. Уточните его по
+            другому каналу, например по телефону.
+          </p>
+          <code id="fingerprint"></code>
+          <p>
+            Узлы знакомства и STUN увидят ваш IP. Имя будет отправлено хосту по
+            прямому каналу.
+          </p>
+          <button id="confirm">Отпечаток совпадает · Запросить вход</button>
+        </div>
+        <p id="compare" hidden></p>
+        <button id="stop" class="secondary" hidden>Вернуться</button>
+      </section>
+    </main>
+  </body>
+</html>
