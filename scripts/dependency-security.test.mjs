@@ -28,6 +28,10 @@ const desktop = createRequire(
 );
 const builder = createRequire(desktop.resolve("electron-builder"));
 const app = createRequire(builder.resolve("app-builder-lib"));
+const builderGet = createRequire(app.resolve("@electron/get"));
+const frontend = createRequire(
+  new URL("../frontend/package.json", import.meta.url),
+);
 const rebuild = createRequire(app.resolve("@electron/rebuild"));
 const gyp = createRequire(rebuild.resolve("node-gyp"));
 const builderUtil = createRequire(builder.resolve("builder-util"));
@@ -56,6 +60,55 @@ test("actual tooling resolves the reviewed security versions", () => {
   assert.equal(asarRequire("minimatch/package.json").version, "11.0.10");
   const root = createRequire(new URL("../package.json", import.meta.url));
   assert.equal(root("ws/package.json").version, "8.23.1");
+});
+
+test("builder and Electron downloads retain their patched semver major", () => {
+  const pool = createRequire(app.resolve("tiny-async-pool"));
+  for (const [consumer, minimum] of [
+    [pool, "5.7.3"],
+    [builderGet, "6.3.2"],
+    [app, "7.8.6"],
+    [electronGet, "7.8.6"],
+  ]) {
+    const semver = consumer("semver");
+    const { version } = consumer("semver/package.json");
+    assert.ok(semver.satisfies(version, "^" + minimum), version);
+    assert.ok(semver.satisfies("24.1.0", ">=22 <25"));
+    assert.equal(semver.satisfies("25.0.0", ">=22 <25"), false);
+  }
+});
+
+test("builder download cache respects Vary when reusing a fresh response", () => {
+  const got = createRequire(builderGet.resolve("got"));
+  const cache = createRequire(got.resolve("cacheable-request"));
+  const CachePolicy = cache("http-cache-semantics");
+  const req = {
+    method: "GET",
+    url: "https://example.invalid/build",
+    headers: { accept: "application/zip" },
+  };
+  const policy = (vary) =>
+    new CachePolicy(req, {
+      status: 200,
+      headers: { "cache-control": "max-age=600", vary },
+    });
+  assert.ok(policy("Accept").satisfiesWithoutRevalidation(req));
+  assert.equal(policy("Accept, *").satisfiesWithoutRevalidation(req), false);
+});
+
+test("frontend and media POC use their respective patched Vite lines", () => {
+  const poc = createRequire(
+    new URL("../poc/media-capture-livekit/package.json", import.meta.url),
+  );
+  const semver = app("semver");
+  assert.ok(semver.satisfies(frontend("vite/package.json").version, "^8.1.7"));
+  assert.ok(semver.satisfies(poc("vite/package.json").version, "^6.4.6"));
+});
+
+test("frontend jsdom parses Unicode and entities with the updated HTML parser", () => {
+  const { JSDOM } = frontend("jsdom");
+  const label = JSDOM.fragment("<p>Mac &amp; Windows 🎬</p>");
+  assert.equal(label.textContent, "Mac & Windows 🎬");
 });
 
 test("minimatch literal escaping cannot negate or discard a file name", () => {
