@@ -19,12 +19,15 @@
     "test:p2p-recovery": "electron src/test-support/p2p-admission-smoke.mjs --file --recovery",
     "build:p2p": "node src/test-support/build-p2p.mjs",
     "dev:p2p": "node src/test-support/run-p2p.mjs",
+    "preview:p2p:mac": "pnpm build:p2p && electron-builder --config src/preview/builder.json --mac zip --arm64 --publish never",
+    "preview:p2p:win": "pnpm build:p2p && electron-builder --config src/preview/builder.json --win zip --x64 --publish never",
+    "test:p2p-preview": "node src/test-support/p2p-package-smoke.mjs",
     "format:check": "prettier --check package.json src",
     "package:dir": "electron-builder --dir",
     "package:mac": "electron-builder --mac dmg zip",
     "package:win": "electron-builder --win nsis",
-    "test": "node --test --test-concurrency=2 src/main/*.test.mjs",
-    "test:ci": "node --test --test-concurrency=2 src/main/*.test.mjs"
+    "test": "node --test --test-concurrency=2 src/main/*.test.mjs src/test-support/p2p-preview.test.mjs",
+    "test:ci": "node --test --test-concurrency=2 src/main/*.test.mjs src/test-support/p2p-preview.test.mjs"
   },
   "dependencies": {
     "qrcode": "1.5.4"
