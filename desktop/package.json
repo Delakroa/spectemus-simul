@@ -16,6 +16,7 @@
     "test:p2p-file": "electron src/test-support/p2p-admission-smoke.mjs --file",
     "test:p2p-long": "electron src/test-support/p2p-admission-smoke.mjs --file --long",
     "test:p2p-adaptive": "electron src/test-support/p2p-admission-smoke.mjs --file --adaptive",
+    "test:p2p-recovery": "electron src/test-support/p2p-admission-smoke.mjs --file --recovery",
     "build:p2p": "node src/test-support/build-p2p.mjs",
     "dev:p2p": "node src/test-support/run-p2p.mjs",
     "format:check": "prettier --check package.json src",

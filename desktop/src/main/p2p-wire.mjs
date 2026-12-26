@@ -38,10 +38,15 @@ export function openWire(
     configured = false,
     access,
     ready = false;
-  let enabled = false;
+  let enabled = false,
+    departure;
   function finish(reason) {
     if (closed) return;
     closed = true;
+    if (departure) {
+      clearTimeout(departure);
+      lease.close();
+    }
     access?.close();
     session.webRequest.onBeforeRequest(null);
     if (!window.isDestroyed()) window.destroy();
@@ -75,6 +80,7 @@ export function openWire(
           {
             session,
             network,
+            requireVpn: lease.requireVpn,
             consent: true,
             env,
             expiresAt: lease.hardDeadline,
@@ -118,6 +124,7 @@ export function openWire(
             "SAME_CERTIFICATE",
             "NO_PEER_ROUTE",
             "MEDIA_FAILED",
+            "PEER_LEFT",
           ].includes(code)
             ? code
             : "LINK_LOST",
@@ -139,6 +146,20 @@ export function openWire(
   }
   return {
     close: () => finish("CLOSED"),
+    leave() {
+      if (closed || !enabled || wc.isDestroyed()) return false;
+      // Revoke all media immediately. Allow only a final checked control
+      // notification; never delay window cleanup on a remote acknowledgement.
+      enabled = false;
+      departure = setTimeout(() => finish("CLOSED"), 800);
+      departure.unref();
+      try {
+        wc.send("wire:leave");
+      } catch {
+        finish("CLOSED");
+      }
+      return true;
+    },
     enableMedia() {
       if (closed || !ready || enabled || !permit()) throw Error("DENIED");
       enabled = true;

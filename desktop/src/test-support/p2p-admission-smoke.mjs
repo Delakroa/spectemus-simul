@@ -24,13 +24,17 @@ const states = { host: [], guest: [] };
 const fileMode = process.argv.includes("--file");
 const long = fileMode && process.argv.includes("--long");
 const adaptive = fileMode && process.argv.includes("--adaptive");
+const recovery = fileMode && process.argv.includes("--recovery");
 const videoMode = fileMode || process.argv.includes("--video");
 const counts = { bytes: 0, packets: 0, acks: 0 };
 
 async function smoke() {
   await app.whenReady();
   const fixtures =
-    fileMode && createClipFixtures(dir, long ? 145 : adaptive ? 68 : 30);
+    fileMode &&
+    createClipFixtures(dir, long ? 145 : adaptive || recovery ? 68 : 30);
+  const routes = { guest: 0, host: 0 };
+  let offline;
   let constrained = false;
   network = await localNetwork();
   const page = await buildWire({ dir, local: network });
@@ -78,12 +82,18 @@ async function smoke() {
               shortLease && role === "guest"
                 ? Date.now() + 6000
                 : lease.hardDeadline,
-            observeRoute: () => ({
-              verified: true,
-              signature: stable || role === "host" ? "bench" : "changed",
-              vpn: false,
-              addresses,
-            }),
+            observeRoute: () =>
+              role === offline
+                ? null
+                : {
+                    verified: true,
+                    signature:
+                      stable || role === "host"
+                        ? "bench" + routes[role]
+                        : "changed",
+                    vpn: false,
+                    addresses,
+                  },
           }),
       },
     );
@@ -150,6 +160,9 @@ async function smoke() {
       js(win, "document.getElementById('fingerprint').textContent");
     assert((await fp(host)) && (await fp(guest)) === (await fp(host)));
     assert.equal(attempts, before);
+    if (!recovery)
+      for (const win of [host, guest])
+        await js(win, "el('recover').checked=false");
     stage = "connect";
     await button(host, "wait");
     await button(guest, "confirm");
@@ -204,6 +217,122 @@ async function smoke() {
       await show.preview();
     } else await button(host, "broadcast");
     await until(async () => (await stats()).frames > 5, 8000);
+    if (recovery) {
+      const position = () =>
+        js(host, "document.querySelector('#localPreview video').currentTime");
+      const hostId = () =>
+        js(host, "spectemusP2pHost.snapshot().then(s=>s.connection.mediaId)");
+      for (const action of ["play", "pause", "cancel"]) {
+        stage = "drop " + action;
+        if (action === "pause") await button(host, "pause");
+        const before = await position(),
+          oldId = await hostId();
+        const started = performance.now();
+        offline = action === "pause" ? "host" : "guest";
+        routes[offline]++;
+        await until(
+          async () =>
+            (await state(host)) === "RECOVERING" &&
+            (await state(guest)) === "RECOVERING",
+          10000,
+        );
+        assert(
+          await js(
+            guest,
+            "!el('still').hidden && el('video').hidden && !el('video').getAttribute('src')",
+          ),
+        );
+        assert(
+          await js(
+            host,
+            "el('pause').disabled && el('seek').disabled && !el('previewVideo').hidden",
+          ),
+        );
+        const saved = await position(),
+          bytes = counts.bytes;
+        await wait(action === "play" ? 3200 : 1200);
+        assert.equal(await position(), saved);
+        assert.equal(counts.bytes, bytes);
+        assert(Math.abs(saved - before) < 2);
+        if (action === "cancel") {
+          await button(host, "cancel");
+          offline = undefined;
+          await show.released();
+          await wait(2500);
+          assert.equal(await state(guest), "RECOVERING");
+          assert.equal(counts.bytes, bytes);
+          await button(guest, "stop");
+          const stopped = attempts;
+          await wait(2600);
+          assert.equal(counts.bytes, bytes);
+          assert.equal(attempts, stopped);
+          assert.equal(await state(host), "OFF");
+          assert.equal(await state(guest), "OFF");
+          assert.equal(network.stats().sockets, 0);
+          stage = "explicit disconnect";
+          await button(host, "stop");
+          await button(host, "start");
+          await meet();
+          await button(host, "allow");
+          await show.start("play");
+          await until(async () => (await stats()).time > 0.6, 8000);
+          stage = "peer leave notification";
+          await button(host, "cancel");
+          await until(async () => (await state(guest)) === "PEER_LEFT", 3000);
+          assert(
+            await js(
+              guest,
+              "el('movie').hidden && !el('video').getAttribute('src')",
+            ),
+          );
+          console.log("PASS recovery", JSON.stringify({ states, attempts }));
+          return;
+        }
+        stage = "rejoin " + action;
+        offline = undefined;
+        const online = performance.now();
+        await until(
+          async () =>
+            (await state(host)) === "ADMITTED" &&
+            (await state(guest)) === "ADMITTED",
+          20000,
+        );
+        assert.notEqual(await hostId(), oldId);
+        stage = "frames " + action;
+        await until(async () => (await stats()).time > 0.8, 8000);
+        assert(
+          await js(
+            guest,
+            "el('still').hidden && !el('video').hidden && !el('video').muted",
+          ),
+        );
+        if (action === "pause") {
+          assert.equal(await position(), saved);
+          await button(host, "pause");
+        }
+        await until(async () => (await position()) > saved + 0.5);
+        stage = "sound " + action;
+        if (action === "pause")
+          await until(async () => (await stats()).time > 3);
+        await show.tone();
+        const playback = await stats();
+        assert(
+          playback.frames > 4 && playback.audio > 0 && counts.bytes > bytes,
+        );
+        assert.equal(network.stats().sockets, 0);
+        console.log(
+          "resumed",
+          action,
+          JSON.stringify({
+            before,
+            saved,
+            offlineMs: online - started,
+            onlineMs: performance.now() - online,
+            playback,
+          }),
+        );
+      }
+    }
     stage = "video end";
     if (adaptive) {
       stage = "adaptive playback";

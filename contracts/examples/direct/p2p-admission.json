@@ -22,5 +22,28 @@
     "schemaVersion": 1,
     "type": "receipt",
     "proof": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-  }
+  },
+  {
+    "schemaVersion": 1,
+    "type": "resume",
+    "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+    "proof": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  },
+  {
+    "schemaVersion": 1,
+    "type": "answer",
+    "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+    "proof": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  },
+  {
+    "schemaVersion": 1,
+    "type": "ready",
+    "proof": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  },
+  {
+    "schemaVersion": 1,
+    "type": "confirmed",
+    "proof": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  },
+  { "schemaVersion": 1, "type": "leave" }
 ]

@@ -56,6 +56,20 @@ export function prepareAdmission(pc, role, stop) {
   channel.onerror = channel.onclose = () => stop("LINK_LOST");
   return {
     connect(bridge, binding, verify, active) {
+      const leave = '{"schemaVersion":1,"type":"leave"}';
+      bridge.onLeave?.(async () => {
+        try {
+          if (
+            active() &&
+            (await verify()) &&
+            active() &&
+            channel.readyState === "open"
+          )
+            channel.send(leave);
+        } catch {
+          stop("LINK_LOST");
+        }
+      });
       let busy = false,
         decisionQueued = false;
       async function process(command) {
@@ -63,6 +77,11 @@ export function prepareAdmission(pc, role, stop) {
         busy = true;
         try {
           if (!(await verify()) || !active()) return;
+          if (command.kind === "frame" && command.data === leave) {
+            if ((await bridge.permit()) && active()) stop("PEER_LEFT");
+            else stop("INVALID_RESPONSE");
+            return;
+          }
           const reply = await bridge.exchange(command);
           if (!active()) return;
           if (reply !== null) {

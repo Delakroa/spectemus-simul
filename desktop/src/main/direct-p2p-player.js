@@ -57,7 +57,15 @@ function createDirectPlayer(api, el) {
   const video = el("video"),
     status = el("movieState");
   const mime = 'video/webm; codecs="vp8,opus"';
-  let run;
+  let run, frozen;
+  function hideStill() {
+    const still = el("still");
+    still.hidden = true;
+    still.width = still.height = 0;
+    video.hidden = false;
+    el("sound").disabled = false;
+    el("volume").disabled = false;
+  }
   function clear() {
     const old = run;
     run = undefined;
@@ -84,6 +92,8 @@ function createDirectPlayer(api, el) {
   function fail(r) {
     if (run !== r) return;
     clear();
+    hideStill();
+    el("movie").hidden = true;
     void api.failVideo(r.id);
   }
   function once(target, event, r, begin) {
@@ -201,13 +211,49 @@ function createDirectPlayer(api, el) {
   el("volume").oninput = () => {
     video.volume = Number(el("volume").value);
   };
-  window.addEventListener("pagehide", clear);
+  window.addEventListener("pagehide", () => {
+    frozen = undefined;
+    clear();
+    hideStill();
+  });
   return {
-    authorize(id) {
-      if (id === run?.id) return;
+    authorize(id, recovering = false) {
+      if (recovering) {
+        if (!run) return;
+        const still = el("still");
+        frozen = { muted: video.muted };
+        if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+          still.width = Math.min(video.videoWidth, 1280);
+          still.height = Math.min(video.videoHeight, 720);
+          try {
+            still
+              .getContext("2d")
+              .drawImage(video, 0, 0, still.width, still.height);
+            still.hidden = false;
+          } catch {
+            still.hidden = true;
+          }
+        }
+        video.hidden = true;
+        el("sound").disabled = el("volume").disabled = true;
+        clear();
+        status.textContent = "Показ приостановлен на время восстановления";
+        return;
+      }
+      if (id === run?.id && !frozen) return;
+      const saved = frozen;
+      frozen = undefined;
       clear();
       el("movie").hidden = !id;
+      if (!id || !saved) hideStill();
       if (!id) return;
+      if (saved) {
+        video.muted = saved.muted;
+        el("sound").textContent = video.muted
+          ? "Включить звук"
+          : "Выключить звук";
+        el("sound").disabled = el("volume").disabled = false;
+      }
       const r = (run = {
         id,
         seq: 0,
@@ -222,7 +268,10 @@ function createDirectPlayer(api, el) {
       video.addEventListener(
         "playing",
         () => {
-          if (r.playing) status.textContent = "Прямой показ";
+          if (r.playing) {
+            hideStill();
+            status.textContent = "Прямой показ";
+          }
         },
         options,
       );

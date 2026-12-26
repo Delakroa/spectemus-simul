@@ -131,7 +131,20 @@ export function checkLocalClip({
       ),
     );
   }
+  async function tone() {
+    await until(
+      () =>
+        remote(`(()=>{
+        const data = new Float32Array(an.frequencyBinCount);
+        an.getFloatFrequencyData(data);
+        const freq=data.indexOf(Math.max(...data))*ac.sampleRate/an.fftSize;
+        return Math.abs(freq-660)<25 && Math.max(...data)>-70;
+      })()`),
+      3500,
+    );
+  }
   return {
+    tone,
     async preview() {
       await pick(fixtures.audioOnly);
       assert.equal(counts.bytes, 0);
@@ -150,21 +163,13 @@ export function checkLocalClip({
         `
         window.ac = new AudioContext();
         window.an = ac.createAnalyser();
+        an.smoothingTimeConstant = 0;
         ac.createMediaElementSource(el("video")).connect(an);
         el("sound").click();
         ac.resume().then(()=>true)`,
         true,
       );
-      await until(
-        () =>
-          remote(`(()=>{
-        const data = new Float32Array(an.frequencyBinCount);
-        an.getFloatFrequencyData(data);
-        const freq=data.indexOf(Math.max(...data))*ac.sampleRate/an.fftSize;
-        return Math.abs(freq-660)<25 && Math.max(...data)>-70;
-      })()`),
-        3500,
-      );
+      await tone();
       console.log("guest tone 660 Hz");
       await button(host, "pause");
       const t = await local(source + ".currentTime");

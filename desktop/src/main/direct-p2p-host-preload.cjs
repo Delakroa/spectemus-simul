@@ -9,7 +9,8 @@ contextBridge.exposeInMainWorld("spectemusP2pHost", {
   copy: (id) => ipcRenderer.invoke("direct-p2p-host:copy", id),
   qr: (id) => ipcRenderer.invoke("direct-p2p-host:qr", id),
   revoke: (id) => ipcRenderer.invoke("direct-p2p-host:revoke", id),
-  wait: (id) => ipcRenderer.invoke("direct-p2p-host:wait", id),
+  wait: (id, recover) =>
+    ipcRenderer.invoke("direct-p2p-host:wait", id, recover),
   decide: (id, accepted) =>
     ipcRenderer.invoke("direct-p2p-host:decide", id, accepted),
   cancel: () => ipcRenderer.invoke("direct-p2p-host:cancel"),
