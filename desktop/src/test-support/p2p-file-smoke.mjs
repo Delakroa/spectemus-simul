@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+
+// Bench only. Generate known frames and an identifiable tone, never open user media.
+export function createClipFixtures(dir) {
+  function make(name, args) {
+    const file = join(dir, name);
+    execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", ...args, file], {
+      timeout: 30000,
+    });
+    return file;
+  }
+  return {
+    audioOnly: make("audio.mp4", [
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=660:duration=1",
+      "-c:a",
+      "aac",
+    ]),
+    movie: make("fixture.mp4", [
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=size=1280x720:rate=24:duration=30",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=660:duration=30",
+      "-vf",
+      "drawbox=x=0:y=0:w=300:h=300:color=red:t=fill:enable='lt(t,12)',drawbox=x=0:y=0:w=300:h=300:color=blue:t=fill:enable='gte(t,12)'",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-c:a",
+      "aac",
+      "-movflags",
+      "+faststart",
+    ]),
+    silent: make("silent.webm", [
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=size=320x240:rate=15:duration=15",
+      "-c:v",
+      "libvpx",
+      "-deadline",
+      "realtime",
+      "-an",
+    ]),
+  };
+}
+export function checkLocalClip({
+  host,
+  guest,
+  js,
+  until,
+  button,
+  fixtures,
+  counts,
+}) {
+  const local = (expr) => js(host, expr);
+  const remote = (expr) => js(guest, expr);
+  const source = "document.querySelector('#localPreview video')";
+  const debuggerClient = host.webContents.debugger;
+  async function pick(file) {
+    // Replace only the OS picker. Chromium opens the real fixture from disk.
+    await until(() => local("!!el('choose').offsetWidth"));
+    debuggerClient.attach();
+    try {
+      await debuggerClient.sendCommand("Page.enable");
+      await debuggerClient.sendCommand("Page.setInterceptFileChooserDialog", {
+        enabled: true,
+      });
+      const opened = new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(Error("picker")), 2500);
+        const handler = (_event, method, params) => {
+          if (method !== "Page.fileChooserOpened") return;
+          clearTimeout(timeout);
+          debuggerClient.off("message", handler);
+          resolve(params.backendNodeId);
+        };
+        debuggerClient.on("message", handler);
+      });
+      await host.webContents.executeJavaScript("el('choose').click()", true);
+      const backendNodeId = await opened;
+      await debuggerClient.sendCommand("DOM.setFileInputFiles", {
+        files: [file],
+        backendNodeId,
+      });
+    } finally {
+      debuggerClient.detach();
+    }
+    if (file === fixtures.audioOnly) {
+      await until(() =>
+        local(
+          "el('fileState').textContent.startsWith('Видео не открылось') && el('controls').hidden",
+        ),
+      );
+    } else
+      await until(() =>
+        local("!!el('share').offsetWidth && !el('share').disabled"),
+      );
+  }
+  async function seek(t) {
+    await local(
+      `el('seek').value=${t};el('seek').dispatchEvent(new Event('input'))`,
+    );
+    await until(() =>
+      local(`!${source}.seeking && Math.abs(${source}.currentTime-${t}) < .15`),
+    );
+  }
+  function pixel(channel) {
+    return remote(`(()=>{
+      const v=el("video"), ctx=document.createElement("canvas").getContext("2d");
+      if(!v.videoWidth) return false;
+      ctx.drawImage(v, 0, 0);
+      return ctx.getImageData(32,32,1,1).data[${channel}] > 190;
+    })()`);
+  }
+  async function play() {
+    await host.webContents.executeJavaScript("el('share').click()", true);
+    await until(() =>
+      local(
+        "!el('choose').offsetWidth && !el('share').offsetWidth && !!el('pause').offsetWidth",
+      ),
+    );
+  }
+  return {
+    async preview() {
+      await pick(fixtures.audioOnly);
+      assert.equal(counts.bytes, 0);
+      await pick(fixtures.silent);
+      await pick(fixtures.movie);
+      await seek(2);
+      await wait(550);
+      assert.equal(counts.bytes, 0);
+      assert(
+        await remote("!el('video').getAttribute('src') && el('video').muted"),
+      );
+      await play();
+      await until(() => pixel(0), 7000);
+      console.log("guest red frame");
+      await guest.webContents.executeJavaScript(
+        `
+        window.ac = new AudioContext();
+        window.an = ac.createAnalyser();
+        ac.createMediaElementSource(el("video")).connect(an);
+        el("sound").click();
+        ac.resume().then(()=>true)`,
+        true,
+      );
+      await until(
+        () =>
+          remote(`(()=>{
+        const data = new Float32Array(an.frequencyBinCount);
+        an.getFloatFrequencyData(data);
+        const freq=data.indexOf(Math.max(...data))*ac.sampleRate/an.fftSize;
+        return Math.abs(freq-660)<25 && Math.max(...data)>-70;
+      })()`),
+        3500,
+      );
+      console.log("guest tone 660 Hz");
+      await button(host, "pause");
+      const t = await local(source + ".currentTime");
+      await wait(400);
+      assert.equal(await local(source + ".currentTime"), t);
+      await seek(15);
+      await until(() => pixel(2), 3500);
+      await button(host, "pause");
+      await until(() => local(source + ".currentTime > 15.2"));
+      console.log("pause, seek to blue frame and resume");
+    },
+    async start(action) {
+      await pick(action === "cancel" ? fixtures.silent : fixtures.movie);
+      if (action === "tail") await seek(27);
+      await play();
+    },
+    async released() {
+      await until(() => local("!" + source + " && el('controls').hidden"));
+    },
+  };
+}

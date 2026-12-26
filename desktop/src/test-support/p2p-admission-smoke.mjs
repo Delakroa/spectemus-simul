@@ -7,6 +7,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { app, BrowserWindow } from "electron";
 import { buildWire } from "./build-p2p.mjs";
 import { localNetwork } from "./p2p-local-network.mjs";
+import { createClipFixtures, checkLocalClip } from "./p2p-file-smoke.mjs";
 import {
   openP2pHostWindow,
   openP2pGuestWindow,
@@ -20,11 +21,13 @@ app.on("window-all-closed", () => {});
 let stage = "start",
   network;
 const states = { host: [], guest: [] };
-const videoMode = process.argv.includes("--video");
+const fileMode = process.argv.includes("--file");
+const videoMode = fileMode || process.argv.includes("--video");
 const counts = { bytes: 0, packets: 0, acks: 0 };
 
 async function smoke() {
   await app.whenReady();
+  const fixtures = fileMode && createClipFixtures(dir);
   network = await localNetwork();
   const page = await buildWire({ dir, local: network });
   let shortLease = false;
@@ -154,6 +157,7 @@ async function smoke() {
   await meet();
   stage = "approve";
   assert.equal(counts.bytes, 0);
+  assert(await js(host, "!document.getElementById('choose').offsetWidth"));
   assert(await js(host, "!document.getElementById('broadcast').offsetWidth"));
   assert(
     await js(
@@ -177,7 +181,13 @@ async function smoke() {
         width:v.videoWidth,height:v.videoHeight,audio:v.webkitAudioDecodedByteCount,ended:v.ended};
     })()`,
       );
-    await button(host, "broadcast");
+    const show =
+      fileMode &&
+      checkLocalClip({ host, guest, js, until, button, fixtures, counts });
+    if (show) {
+      stage = "file preview and controls";
+      await show.preview();
+    } else await button(host, "broadcast");
     await until(async () => (await stats()).frames > 5, 8000);
     stage = "video end";
     await until(async () => (await stats()).ended, 20000);
@@ -191,13 +201,27 @@ async function smoke() {
         result.audio > 0,
     );
     assert.equal(counts.packets, counts.acks);
+    if (show) {
+      await show.released();
+      stage = "file ends before clip budget";
+      await restart();
+      await button(host, "allow");
+      await show.start("tail");
+      await until(async () => (await stats()).ended, 8500);
+      const tail = await stats();
+      assert(tail.frames > 10 && tail.time > 2 && tail.time < 4);
+      await show.released();
+      await until(() => counts.packets === counts.acks);
+      console.log("source ended", JSON.stringify(tail));
+    }
     assert.equal(network.stats().sockets, 0);
     for (const action of ["cancel", "timeout", "route"]) {
       shortLease = action === "timeout";
       stage = "restart " + action;
       await restart();
       await button(host, "allow");
-      await button(host, "broadcast");
+      if (show) await show.start(action);
+      else await button(host, "broadcast");
       await until(async () => (await stats()).time > 1, 8500);
       stage = "interrupt " + action;
       if (action === "route") stable = false;
@@ -219,6 +243,7 @@ async function smoke() {
           (await js(host, "document.getElementById('previewVideo').hidden")),
       );
       const after = counts.bytes;
+      if (show) await show.released();
       await wait(850);
       assert.equal(counts.bytes, after);
       assert.equal(network.stats().sockets, 0);

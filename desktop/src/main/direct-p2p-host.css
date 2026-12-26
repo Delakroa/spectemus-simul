@@ -40,6 +40,7 @@ canvas {
   text-align: center;
 }
 #video,
+#localPreview video,
 #previewVideo {
   width: 100%;
   aspect-ratio: 16/9;
@@ -50,6 +51,7 @@ canvas {
   image-rendering: auto;
   display: block;
 }
+#seek,
 #volume {
   width: 9rem;
   margin: 0;
@@ -61,6 +63,21 @@ canvas {
 }
 #movieState {
   font-size: 0.875rem;
+}
+#seek {
+  width: 100%;
+  margin-bottom: 0.6rem;
+}
+#position {
+  font-variant-numeric: tabular-nums;
+  margin: 0.5rem 0;
+}
+#fileState:empty {
+  display: none;
+}
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 main:has(#movie:not([hidden])) header,
 main:has(#movie:not([hidden])) #identity {
