@@ -81,6 +81,9 @@
 - [SPS-740_DEPENDENCY_SECURITY_REFRESH.md](SPS-740_DEPENDENCY_SECURITY_REFRESH.md) —
   декабрьское обновление зависимостей, адаптация node-gyp к tar 8 и
   проверки совместимости сборки без ослабления Security Scan.
+- [SPS-758_DEPENDENCY_SECURITY_REFRESH.md](SPS-758_DEPENDENCY_SECURITY_REFRESH.md) —
+  обновление Spring Boot, Tomcat, Vite и зависимостей сборщика Electron;
+  проверка обеих веток Vite и полного сканирования до слияния.
 - [SPS-741_WINDOWS_RUNTIME_LICENSE_LAYOUT.md](SPS-741_WINDOWS_RUNTIME_LICENSE_LAYOUT.md) —
   поддержка разделённых пакетов MSYS2 при упаковке лицензий Windows runtime;
   пропущенные, пустые и несовпадающие лицензии останавливают сборку.
