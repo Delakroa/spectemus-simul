@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spectemus-simul.invalid/contracts/schemas/p2p-invite.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "roomId": {
+      "type": "string",
+      "minLength": 22,
+      "maxLength": 22,
+      "pattern": "^[A-Za-z0-9_-]{22}$"
+    },
+    "inviteId": {
+      "type": "string",
+      "minLength": 22,
+      "maxLength": 22,
+      "pattern": "^[A-Za-z0-9_-]{22}$"
+    },
+    "hostPublicKey": {
+      "type": "string",
+      "minLength": 59,
+      "maxLength": 59,
+      "pattern": "^[A-Za-z0-9_-]{59}$"
+    },
+    "guestCapability": {
+      "type": "string",
+      "minLength": 43,
+      "maxLength": 43,
+      "pattern": "^[A-Za-z0-9_-]{43}$"
+    },
+    "issuedAt": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 253402300799
+    },
+    "expiresAt": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 253402300799
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "roomId",
+    "inviteId",
+    "hostPublicKey",
+    "guestCapability",
+    "issuedAt",
+    "expiresAt"
+  ],
+  "$defs": {
+    "protectedHeader": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alg", "typ"],
+      "properties": {
+        "alg": {
+          "const": "EdDSA"
+        },
+        "typ": {
+          "const": "spectemus-p2p-invite.v1+jws"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,48 @@
+[hidden] {
+  display: none !important;
+}
+main {
+  padding: 1rem;
+}
+h2,
+.eyebrow {
+  margin: 0;
+}
+p {
+  margin: 0.65rem 0;
+}
+#time {
+  color: #c6a9ff;
+  font-variant-numeric: tabular-nums;
+}
+#notice:empty {
+  display: none;
+}
+#manage {
+  margin-top: 1rem;
+}
+button {
+  padding: 0.55rem 0.8rem;
+}
+#stop {
+  color: #ffb5bd;
+}
+footer {
+  font-size: 0.875rem;
+}
+canvas {
+  display: block;
+  margin: 0 auto 0.65rem;
+  max-width: 100%;
+  image-rendering: pixelated;
+}
+#code {
+  text-align: center;
+}
+main:has(#intro[hidden]) {
+  padding: 0.5rem;
+}
+#intro[hidden] + section {
+  text-align: center;
+  padding: 0.5rem;
+}

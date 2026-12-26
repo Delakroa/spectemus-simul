@@ -458,3 +458,36 @@ for (const invalid of [
 ])
   assert.equal(validateProbe(invalid), false);
 console.log("[ok] Direct P2P probe schema and invalid fixtures");
+
+const p2pSchema = await readJson("schemas/p2p-invite.schema.json");
+const p2pFixture = await readJson("examples/direct/p2p-invite.json");
+const validateP2p = ajv.compile(p2pSchema);
+const validateP2pHeader = ajv.compile({
+  $ref: p2pSchema.$id + "#/$defs/protectedHeader",
+});
+const header = { alg: "EdDSA", typ: "spectemus-p2p-invite.v1+jws" };
+assertValid(validateP2pHeader, header, "P2P protected header");
+for (const extra of [
+  { alg: "none" },
+  { typ: "spectemus-direct-invite.v1+jws" },
+  { kid: "other" },
+])
+  assert.equal(validateP2pHeader({ ...header, ...extra }), false);
+assertValid(validateP2p, p2pFixture, "P2P invite");
+for (const extra of [
+  { schemaVersion: 2 },
+  { guestCapability: "" },
+  { roomId: null },
+  { inviteId: "a".repeat(23) },
+  { hostPublicKey: "bad" },
+  { issuedAt: 0 },
+  { expiresAt: 1.5 },
+  { role: "HOST" },
+  { endpoint: "host.invalid" },
+  { signal: ["wss://untrusted.invalid"] },
+  { port: 443 },
+  { iceServers: ["turn:untrusted.invalid"] },
+  { path: "film.mp4" },
+])
+  assert.equal(validateP2p({ ...p2pFixture, ...extra }), false);
+console.log("[ok] P2P invitation and invalid fixtures");

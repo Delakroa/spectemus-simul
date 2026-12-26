@@ -9,6 +9,7 @@
   "main": "src/main/main.mjs",
   "scripts": {
     "dev": "electron .",
+    "test:p2p-invite": "electron src/test-support/p2p-host-smoke.mjs",
     "test:p2p": "electron src/test-support/p2p-smoke.mjs",
     "format:check": "prettier --check package.json src",
     "package:dir": "electron-builder --dir",
@@ -17,10 +18,14 @@
     "test": "node --test --test-concurrency=2 src/main/*.test.mjs",
     "test:ci": "node --test --test-concurrency=2 src/main/*.test.mjs"
   },
+  "dependencies": {
+    "qrcode": "1.5.4"
+  },
   "devDependencies": {
     "electron": "43.8.7",
     "electron-builder": "26.18.1",
     "esbuild": "0.28.1",
+    "jsqr": "1.4.0",
     "prettier": "3.9.4",
     "trystero": "0.27.0"
   },
