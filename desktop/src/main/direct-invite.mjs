@@ -12,6 +12,7 @@ import {
 } from "node:crypto";
 
 import { canonicalAddress, isGlobalAddress } from "./direct-address.mjs";
+import { signP2pInvitation } from "./p2p-invite.mjs";
 
 export const DIRECT_INVITE_PREFIX = "spectemus-simul://direct-join/#invite=";
 export const MAX_DIRECT_INVITE_LENGTH = 2048;
@@ -342,6 +343,9 @@ class HostIdentity {
     return guarded(() =>
       this.#privateKey.export({ type: "pkcs8", format: "der" }),
     );
+  }
+  createP2pInvitation(options) {
+    return signP2pInvitation(this.#privateKey, options);
   }
   createInvitation(options, settings = {}) {
     return guarded(() => {

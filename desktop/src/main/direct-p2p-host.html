@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Spectemus Simul · Приглашение P2P</title>
+    <link rel="stylesheet" href="direct-guest.css" />
+    <link rel="stylesheet" href="direct-p2p-host.css" />
+    <script src="direct-p2p-host-view.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header id="intro">
+        <p class="eyebrow">SPECTEMUS SIMUL · ХОСТ · ЭКСПЕРИМЕНТ</p>
+        <h1>Прямая комната</h1>
+        <p>
+          Одно приглашение для одного гостя. Вход гостя и показ фильма в этой
+          версии пока недоступны.
+        </p>
+      </header>
+      <section>
+        <h2 id="status" role="status">Подготовка…</h2>
+        <p id="time" hidden></p>
+        <button id="start" hidden>Создать комнату</button>
+        <div id="active" hidden>
+          <p>
+            Передайте ссылку или QR-код только гостю. Новая ссылка отменит
+            предыдущую.
+          </p>
+          <div class="actions">
+            <button id="copy">Скопировать ссылку</button>
+            <button id="qr" class="secondary">Показать QR-код</button>
+          </div>
+        </div>
+        <div id="code" hidden>
+          <canvas
+            id="canvas"
+            width="0"
+            height="0"
+            aria-label="Приватное приглашение"
+          ></canvas>
+          <button id="hide" class="secondary">Скрыть QR-код</button>
+        </div>
+        <p role="status" id="notice"></p>
+        <div class="actions" id="manage" hidden>
+          <button id="issue" class="secondary">Новая ссылка</button>
+          <button id="revoke" class="secondary">Отозвать</button>
+          <button id="stop" class="secondary">Закрыть комнату</button>
+        </div>
+      </section>
+      <footer id="identity" hidden>
+        <p>Отпечаток хоста для сверки по другому каналу</p>
+        <code id="fingerprint"></code>
+      </footer>
+    </main>
+  </body>
+</html>

@@ -21,6 +21,7 @@ import {
   resolveDirectKeytool,
 } from "./direct-host-certificate.mjs";
 import { openDirectHostWindow } from "./direct-host-window.mjs";
+import { openP2pHostWindow, p2pHostEnabled } from "./p2p-host-window.mjs";
 import { createDirectSecurityStore } from "./direct-security-store.mjs";
 import {
   createPublicBuildConfig,
@@ -53,6 +54,7 @@ import { createShutdownCoordinator } from "./shutdown.mjs";
 let mainWindow;
 let guestEntry;
 let hostEntry;
+let p2pHostEntry;
 let hostCleanup = Promise.resolve();
 let quitting = false;
 let localGatewayOrigin;
@@ -76,9 +78,11 @@ const shutdownCoordinator = createShutdownCoordinator({
 });
 
 const guestOnly = process.argv.includes(DIRECT_GUEST_ARG);
+const p2pHostOnly = !guestOnly && p2pHostEnabled();
 const isPrimaryInstance = acquireDesktopInstanceLock(app, (_event, argv) => {
   if (guestOnly || argv.includes(DIRECT_GUEST_ARG))
     void app.whenReady().then(showGuestWindow);
+  else if (p2pHostOnly) void app.whenReady().then(showP2pHostWindow);
   else focusMainWindow();
 });
 
@@ -86,6 +90,12 @@ if (isPrimaryInstance) {
   app.whenReady().then(async () => {
     if (guestOnly) {
       showGuestWindow();
+      return;
+    }
+    // The regular desktop bootstrap starts LAN sidecars. Keep the experiment
+    // isolated, including the time before the user creates a room.
+    if (p2pHostOnly) {
+      showP2pHostWindow();
       return;
     }
     const menu =
@@ -361,12 +371,34 @@ if (isPrimaryInstance) {
   app.on("before-quit", (event) => {
     quitting = true;
     guestEntry?.dispose();
+    p2pHostEntry?.dispose();
     if (hostEntry) hostCleanup = hostEntry.dispose();
     shutdownCoordinator.handleBeforeQuit(event);
   });
 
   app.on("window-all-closed", () => {
     app.quit();
+  });
+}
+
+function loadHostIdentity() {
+  return createDirectSecurityStore({
+    userDataPath: app.getPath("userData"),
+    safeStorageImpl: safeStorage,
+  }).loadOrCreateHostIdentity();
+}
+
+function showP2pHostWindow() {
+  if (quitting) return;
+  const existing = p2pHostEntry?.window;
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.focus();
+    return;
+  }
+  p2pHostEntry = openP2pHostWindow({
+    loadIdentity: loadHostIdentity,
+    writeClipboard: (value) => clipboard.writeText(value),
   });
 }
 
@@ -382,11 +414,7 @@ function showDirectHostWindow() {
   void hostCleanup.then(() => {
     if (quitting || (hostEntry && !hostEntry.window.isDestroyed())) return;
     hostEntry = openDirectHostWindow({
-      loadIdentity: () =>
-        createDirectSecurityStore({
-          userDataPath: app.getPath("userData"),
-          safeStorageImpl: safeStorage,
-        }).loadOrCreateHostIdentity(),
+      loadIdentity: loadHostIdentity,
       makeCertificate: (signal) =>
         createDirectHostCertificate(
           resolveDirectKeytool({
