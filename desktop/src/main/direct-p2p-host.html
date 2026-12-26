@@ -4,13 +4,14 @@
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'"
     />
     <title>Spectemus Simul · Приглашение P2P</title>
     <link rel="stylesheet" href="direct-guest.css" />
     <link rel="stylesheet" href="direct-p2p-host.css" />
     <script src="direct-p2p-status.js" defer></script>
-    <script src="direct-p2p-pattern.js" defer></script>
+    <script src="direct-p2p-local.js" defer></script>
+    <script src="direct-p2p-broadcast.js" defer></script>
     <script src="direct-p2p-host-view.js" defer></script>
   </head>
   <body>
@@ -19,8 +20,8 @@
         <p class="eyebrow">SPECTEMUS SIMUL · ХОСТ · ЭКСПЕРИМЕНТ</p>
         <h1>Прямая комната</h1>
         <p>
-          Проверка связи на минуту. После допуска можно показать тестовый ролик
-          без камеры и микрофона.
+          Проверка связи на минуту. После допуска можно показать фрагмент своего
+          видео или тестовый ролик без камеры и микрофона.
         </p>
       </header>
       <section>
@@ -56,8 +57,26 @@
           </div>
           <p id="connection" role="status"></p>
           <div id="movie" hidden>
-            <button id="broadcast">Показать тестовый ролик · 12 с</button>
+            <p>
+              Один показ до 12 секунд, включая паузы. Не дольше оставшегося
+              времени связи.
+            </p>
+            <div class="actions" id="sources">
+              <button id="choose">Выбрать видео</button>
+              <button id="discard" class="secondary" hidden>
+                Сбросить выбор
+              </button>
+              <button id="broadcast" class="secondary">Тестовый ролик</button>
+            </div>
+            <p id="fileState" role="status"></p>
+            <div id="localPreview"></div>
             <canvas id="previewVideo" width="640" height="360" hidden></canvas>
+            <div id="controls" hidden>
+              <label for="seek" id="position">Позиция в видео</label>
+              <input id="seek" type="range" min="0" step="any" value="0" />
+              <button id="share">Показать гостю со звуком</button>
+              <button id="pause" hidden>Пауза</button>
+            </div>
             <p id="movieState" role="status"></p>
           </div>
           <div id="pending" hidden>

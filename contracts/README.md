@@ -133,6 +133,11 @@ Body ограничен 2048 байтами, заголовки 4096 байта�
 [Примеры байтов](examples/direct/p2p-video.json) и
 [проверка границ](../desktop/src/main/p2p-video-packet.mjs).
 
+В [SPS-759](../docs/SPS-759_P2P_LOCAL_VIDEO.md) источником может быть
+локальное видео хоста. Формат канала и лимиты те же. Приходят только
+заново закодированные изображение и звук; пути, имени, исходного контейнера
+и команд управления от гостя в протоколе нет.
+
 ## WebSocket
 
 Endpoint: `/api/v1/rooms/{roomId}/events`. Upgrade использует same-origin session cookie. Дополнительный credential в query string запрещён.

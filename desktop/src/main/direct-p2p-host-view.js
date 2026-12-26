@@ -1,6 +1,6 @@
 const api = window.spectemusP2pHost;
 const el = (id) => document.getElementById(id);
-const pattern = createTestPattern(api, el);
+const broadcast = createDirectBroadcast(api, el);
 let state;
 let request = 0;
 const labels = {
@@ -33,7 +33,7 @@ function render(next) {
     state?.phase !== next.phase ||
     state?.connection.phase !== next.connection.phase;
   state = next;
-  pattern.authorize(next.connection.mediaId);
+  broadcast.authorize(next.connection.mediaId);
   if (changed) {
     request++;
     el("notice").textContent = "";
