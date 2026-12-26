@@ -39,6 +39,33 @@ canvas {
 #code {
   text-align: center;
 }
+#video,
+#previewVideo {
+  width: 100%;
+  aspect-ratio: 16/9;
+  background: #080710;
+  border-radius: 0.6rem;
+  max-height: 16rem;
+  object-fit: contain;
+  image-rendering: auto;
+  display: block;
+}
+#volume {
+  width: 9rem;
+  margin: 0;
+  padding: 0;
+  accent-color: #c6a9ff;
+}
+#movie {
+  margin: 0.5rem 0 1rem;
+}
+#movieState {
+  font-size: 0.875rem;
+}
+main:has(#movie:not([hidden])) header,
+main:has(#movie:not([hidden])) #identity {
+  display: none;
+}
 main:has(#intro[hidden]) {
   padding: 0.5rem;
 }

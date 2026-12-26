@@ -1,4 +1,5 @@
 import { SIGNAL, STUN } from "./p2p-network.mjs";
+import { prepareVideo } from "./p2p-video-channel.mjs";
 import { liveBinding, prepareAdmission } from "./p2p-binding.mjs";
 import {
   localCandidateAllowed,
@@ -214,6 +215,12 @@ export function startProbe({
           clearTimeout(search);
           report("DIRECT");
           if (admission && !closed)
+            state.video.connect(
+              admission,
+              verify,
+              () => !closed && Date.now() < lease.deadline && connectedPeer(),
+            );
+          if (admission && !closed)
             state.admission.connect(
               admission,
               live.binding,
@@ -276,6 +283,7 @@ export function startProbe({
         });
         const state = { channel: early };
         if (admission) state.admission = prepareAdmission(this, role, stop);
+        if (admission) state.video = prepareVideo(this, role, stop);
         pendingChannels.set(this, state);
         early.onmessage = ({ data }) => {
           if (
@@ -308,9 +316,7 @@ export function startProbe({
 
     room = joinRoom(
       {
-        appId: admission
-          ? "spectemus-p2p-admission-v1"
-          : "spectemus-p2p-probe-v1",
+        appId: admission ? "spectemus-p2p-video-v1" : "spectemus-p2p-probe-v1",
         identity: "none",
         maxUsers: 2,
         maxReceiveBytes: 65536,

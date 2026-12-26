@@ -37,6 +37,8 @@
 - [SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md](SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md) —
   отдельное окно гостя, подтверждение отпечатка и восстановление сессии
   без повторного использования ссылки; без host startup и media.
+- [SPS-757_P2P_ADMITTED_VIDEO.md](SPS-757_P2P_ADMITTED_VIDEO.md) —
+  пробный ролик со звуком по прямому каналу после согласия хоста.
 - [SPS-756_P2P_GUEST_ADMISSION.md](SPS-756_P2P_GUEST_ADMISSION.md) —
   эксперимент: вход гостя с проверкой хоста и явным допуском на прямом канале.
 - [SPS-754_P2P_NETWORK_ROUTE.md](SPS-754_P2P_NETWORK_ROUTE.md) —

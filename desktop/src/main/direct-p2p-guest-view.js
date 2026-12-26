@@ -1,8 +1,10 @@
 const api = window.spectemusP2pGuest;
 const el = (id) => document.getElementById(id);
+const player = createDirectPlayer(api, el);
 let state;
 function render(next) {
   state = next;
+  player.authorize(next.connection.mediaId);
   const { phase, connection } = state;
   const joining = phase === "connecting";
   el("input").hidden = joining || phase === "review";

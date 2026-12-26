@@ -15,7 +15,7 @@ const preload = fileURLToPath(
 // This isolated, non-visible page is the only renderer with WebRTC access.
 // No UI IPC is registered here and no capability or signing key leaves main.
 export function openWire(
-  { config, exchange, onClose, env },
+  { config, exchange, onClose, env, permit, receive },
   { page = pageFile, origins = network.SIGNAL, accessForSession } = {},
 ) {
   const window = new BrowserWindow({
@@ -38,6 +38,7 @@ export function openWire(
     configured = false,
     access,
     ready = false;
+  let enabled = false;
   function finish(reason) {
     if (closed) return;
     closed = true;
@@ -89,6 +90,14 @@ export function openWire(
     wc.ipc.handle("wire:check", (e, ip) =>
       trusted(e) ? access.check(ip) : null,
     );
+    wc.ipc.handle(
+      "wire:permit",
+      (e) => trusted(e) && ready && enabled && permit(),
+    );
+    wc.ipc.handle(
+      "wire:media",
+      (e, frame) => trusted(e) && ready && enabled && receive(frame),
+    );
     wc.ipc.on("wire:state", (e, code) => {
       if (!trusted(e)) return;
       if (code === "DIRECT") {
@@ -107,6 +116,7 @@ export function openWire(
             "NO_CERTIFICATE",
             "SAME_CERTIFICATE",
             "NO_PEER_ROUTE",
+            "MEDIA_FAILED",
           ].includes(code)
             ? code
             : "LINK_LOST",
@@ -128,6 +138,15 @@ export function openWire(
   }
   return {
     close: () => finish("CLOSED"),
+    enableMedia() {
+      if (closed || !ready || enabled || !permit()) throw Error("DENIED");
+      enabled = true;
+      wc.send("wire:enable");
+    },
+    post(frame) {
+      if (closed || !enabled || !permit()) throw Error("DENIED");
+      wc.send("wire:post", frame);
+    },
     decide() {
       if (closed || !ready || wc.isDestroyed()) return finish("LINK_LOST");
       wc.send("wire:decision");

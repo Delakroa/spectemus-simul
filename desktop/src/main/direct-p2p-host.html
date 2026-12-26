@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="direct-guest.css" />
     <link rel="stylesheet" href="direct-p2p-host.css" />
     <script src="direct-p2p-status.js" defer></script>
+    <script src="direct-p2p-pattern.js" defer></script>
     <script src="direct-p2p-host-view.js" defer></script>
   </head>
   <body>
@@ -18,8 +19,8 @@
         <p class="eyebrow">SPECTEMUS SIMUL · ХОСТ · ЭКСПЕРИМЕНТ</p>
         <h1>Прямая комната</h1>
         <p>
-          Одно приглашение для одного гостя. Проверка допуска на одну минуту,
-          без фильма.
+          Проверка связи на минуту. После допуска можно показать тестовый ролик
+          без камеры и микрофона.
         </p>
       </header>
       <section>
@@ -54,6 +55,11 @@
             <button id="wait">Ждать гостя</button>
           </div>
           <p id="connection" role="status"></p>
+          <div id="movie" hidden>
+            <button id="broadcast">Показать тестовый ролик · 12 с</button>
+            <canvas id="previewVideo" width="640" height="360" hidden></canvas>
+            <p id="movieState" role="status"></p>
+          </div>
           <div id="pending" hidden>
             <p id="compare"></p>
             <button id="allow">Допустить</button>
