@@ -83,7 +83,10 @@ function controller({
       );
     }
     current = run;
-    connection = { phase: resuming ? "RECOVERING" : "SEARCHING" };
+    connection = {
+      phase: resuming ? "RECOVERING" : "SEARCHING",
+      ...(session.retried && !resuming && { retrying: true }),
+    };
     notify();
     if (current !== run) return;
     // Only the OS observer in main supplies this value. Never send the
@@ -128,6 +131,36 @@ function controller({
     }
     function onClose(reason) {
       if (current !== run) return;
+      // One fresh socket pair, only before binding, with the original lease,
+      // invitation and approved interface. Never retry a security rejection.
+      if (
+        reason === "NO_DIRECT_PATH" &&
+        together &&
+        session.recover &&
+        !resuming &&
+        !session.retried &&
+        !run.auth &&
+        lease.active()
+      ) {
+        session.retried = true;
+        const waiting = { session };
+        current = waiting;
+        run.wire?.close();
+        connection = { phase: "SEARCHING", retrying: true };
+        notify();
+        if (current !== waiting) return;
+        waiting.retry = setTimeout(() => {
+          if (current !== waiting) return;
+          if (!lease.active()) {
+            stop("TIMEOUT");
+            notify();
+            return;
+          }
+          launch(session, { ...config, waitForInvite: false }, bind, false);
+        }, 750);
+        waiting.retry.unref();
+        return;
+      }
       const declined = connection.phase === "DECLINED";
       const transient =
         [
@@ -264,7 +297,13 @@ function controller({
     try {
       run.wire = connect({
         authorizePath,
-        config: together ? { ...config, continuous: true } : config,
+        config: together
+          ? {
+              ...config,
+              continuous: true,
+              firstContactRetry: session.recover && !resuming,
+            }
+          : config,
         lease,
         env,
         onClose,

@@ -32,6 +32,7 @@ export function previewDiagnostics(write = () => {}) {
     stage = "START",
     lastStop = "NONE",
     movies = 0,
+    network,
     lastSample = 0;
   function summary() {
     return {
@@ -43,6 +44,7 @@ export function previewDiagnostics(write = () => {}) {
       stage,
       attempts,
       lastStop,
+      ...(network && { network }),
       acknowledgements: delivered,
       displayedPrefix: displayed,
       completedTransfers: movies,
@@ -57,8 +59,11 @@ export function previewDiagnostics(write = () => {}) {
     }
   }
   return {
-    observe({ connection: { phase, routeRequestId } }) {
-      if (phase === "RECOVERING" && routeRequestId) {
+    observe({ connection: { phase, routeRequestId, retrying } }) {
+      if (phase === "SEARCHING" && retrying && stage === "STOPPED") {
+        stage = "RETRYING";
+        log();
+      } else if (phase === "RECOVERING" && routeRequestId) {
         if (stage !== "WAITING_FOR_NETWORK_APPROVAL") {
           // A preflight stopped before discovery. Ignore its internal
           // CLOSED callback and retain the actual reason for pausing.
@@ -95,18 +100,35 @@ export function previewDiagnostics(write = () => {}) {
       generation++;
       stage = "READY";
       lastStop = "NONE";
+      network = undefined;
       movies = attempts = delivered = displayed = 0;
       log();
     },
     connect(open, options) {
       attempts++;
       const current = ++generation;
+      network = undefined;
       stage = "SEARCHING";
       delivered = displayed = 0;
       let endSeq;
       log();
       const wire = open({
         ...options,
+        onNetwork(value) {
+          if (
+            current !== generation ||
+            !["SEARCHING", "RECOVERING"].includes(stage)
+          )
+            return;
+          if (
+            (value === "ICE_CHECKING" && !network) ||
+            (network === "ICE_CHECKING" &&
+              ["ICE_REPLY", "ICE_UNANSWERED"].includes(value))
+          ) {
+            network = value;
+            log();
+          }
+        },
         onClose(reason) {
           if (current === generation) {
             generation++;
@@ -143,6 +165,7 @@ export function previewDiagnostics(write = () => {}) {
         enableMedia() {
           wire.enableMedia();
           if (current === generation) {
+            network = undefined;
             stage = "ADMITTED";
             log();
           }

@@ -7,6 +7,7 @@ void api
       ...config,
       access: api,
       admission: api,
+      onNetwork: (stage) => api.network(stage),
       onState: ({ code }) => api.state(code),
     });
     window.addEventListener("pagehide", probe.close, { once: true });

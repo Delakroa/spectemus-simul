@@ -190,7 +190,7 @@ export function createRouteObserver({
     if (!targets) {
       // Proxy selection can outlive an adapter switch. Do not start DNS
       // from the old observation in that case.
-      if (platform === "win32") {
+      if (platform === "win32" || authorizePath) {
         requirePath(
           (await currentPath(options, signal)).signature === start.signature,
         );
@@ -217,7 +217,7 @@ export function createRouteObserver({
     // Check continuity in main BEFORE Chrome can resolve proxies or DNS.
     // Only a new wire needs the room controller's consent. The same
     // pinned path remains checked for a final leave after local withdrawal.
-    if (!previous && platform === "win32" && authorizePath)
+    if (!previous && authorizePath)
       requirePath(authorizePath(start.signature) === true);
     let paths;
     if (!direct) {
