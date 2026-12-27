@@ -1,7 +1,7 @@
 {
   "name": "@spectemus-simul/desktop",
-  "version": "0.1.0",
-  "description": "Приватный совместный просмотр в локальной сети.",
+  "version": "0.8.0-rc.2",
+  "description": "Совместный просмотр по прямой связи или в домашней сети.",
   "author": "Дмитрий Халиков",
   "homepage": "https://github.com/Delakroa/spectemus-simul",
   "private": true,
@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "pnpm build:p2p && electron .",
     "test:together": "pnpm build:p2p && electron src/test-support/together-smoke.mjs",
+    "test:desktop-launch": "pnpm build:p2p && node src/test-support/desktop-launch-smoke.mjs --dev",
     "test:p2p-invite": "electron src/test-support/p2p-host-smoke.mjs",
     "test:p2p": "electron src/test-support/p2p-smoke.mjs",
     "test:p2p-admission": "electron src/test-support/p2p-admission-smoke.mjs",
@@ -51,7 +52,9 @@
     },
     "files": [
       "src/main/**/*",
+      "!src/main/*.test.mjs",
       "src/preview/diagnostics.mjs",
+      "src/preview/self-check.mjs",
       "dist/p2p-wire.{js,html}",
       "dist/room.{js,html,css}"
     ],

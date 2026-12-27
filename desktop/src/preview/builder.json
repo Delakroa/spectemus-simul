@@ -5,7 +5,7 @@
   "extraMetadata": {
     "name": "spectemus-p2p-preview",
     "productName": "Spectemus Simul P2P RC",
-    "version": "0.8.0-rc.1",
+    "version": "0.8.0-rc.2",
     "description": "Совместный просмотр по прямой связи для двух компьютеров.",
     "main": "src/preview/start.mjs"
   },

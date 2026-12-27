@@ -109,9 +109,12 @@ test("preview and ordinary desktop do not share startup, profile or output", () 
   assert.notEqual(normal.build.productName, preview.productName);
   assert.notEqual(normal.name, preview.extraMetadata.name);
   assert.equal(normal.main, "src/main/main.mjs");
+  assert.equal(normal.version, P2P_VERSION);
   assert.deepEqual(normal.build.files, [
     "src/main/**/*",
+    "!src/main/*.test.mjs",
     "src/preview/diagnostics.mjs",
+    "src/preview/self-check.mjs",
     "dist/p2p-wire.{js,html}",
     "dist/room.{js,html,css}",
   ]);

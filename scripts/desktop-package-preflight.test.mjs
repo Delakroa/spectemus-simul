@@ -66,6 +66,17 @@ test("public packaging требует matching config и origin в React UI", as
         publicApiOrigin: null,
       }),
     );
+    for (const name of [
+      "room.html",
+      "room.js",
+      "room.css",
+      "p2p-wire.js",
+      "p2p-wire.html",
+    ]) {
+      assert.match(runPreflight().stderr, /интерфейс прямой комнаты/);
+      await mkdir(join(root, "desktop/dist"), { recursive: true });
+      await writeFile(join(root, "desktop/dist", name), "test");
+    }
     assert.match(runPreflight().stderr, /bundled keytool/);
     await writeFile(
       join(root, "desktop/.sidecars/runtime/bin/keytool"),

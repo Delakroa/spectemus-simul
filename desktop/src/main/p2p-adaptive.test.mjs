@@ -191,6 +191,95 @@ test("never count a future range across a gap as playable reserve", () => {
   assert.equal(directReserve({ length: 0 }, 0), 0);
 });
 
+function waitingPlayer() {
+  let time = 0,
+    timer,
+    active = true;
+  const controller = new AbortController();
+  const video = Object.assign(new EventTarget(), {
+    paused: false,
+    seeking: false,
+    ended: false,
+    readyState: 2,
+    currentTime: 185,
+    buffered: { length: 1, start: () => 171, end: () => 187 },
+  });
+  const install = runInNewContext(script("player") + ";watchBufferedWait", {
+    performance: { now: () => time },
+    setTimeout(fn, delay) {
+      assert.equal(delay, 240);
+      assert(!timer);
+      return (timer = fn);
+    },
+    clearTimeout(id) {
+      if (id === timer) timer = undefined;
+    },
+  });
+  install(video, controller.signal, () => active);
+  return {
+    video,
+    wait: () => video.dispatchEvent(new Event("waiting")),
+    fire(ms = 240) {
+      time += ms;
+      const current = timer;
+      timer = undefined;
+      current?.();
+    },
+    scheduled: () => !!timer,
+    leave: () => controller.abort(),
+    finish: () => {
+      active = false;
+    },
+  };
+}
+
+test("a persistent buffered wait re-primes one decoder once, with a cooldown", () => {
+  const p = waitingPlayer();
+  p.wait();
+  p.wait();
+  assert(p.scheduled());
+  p.fire();
+  assert.equal(p.video.currentTime, 185.001);
+  p.wait();
+  assert(!p.scheduled());
+  p.fire(4001);
+  p.wait();
+  assert(p.scheduled());
+  p.leave();
+  assert(!p.scheduled());
+});
+
+test("never seek across a gap, through starvation, after progress or after leaving", () => {
+  for (const change of [
+    ({ video }) =>
+      (video.buffered = {
+        length: 2,
+        start: (i) => [179, 185.03][i],
+        end: (i) => [184, 188][i],
+      }),
+    ({ video }) => (video.buffered.end = () => 185.4),
+    ({ video }) => (video.currentTime += 0.1),
+    ({ video }) => (video.readyState = 4),
+    ({ video }) => (video.paused = true),
+    ({ video }) => (video.seeking = true),
+    ({ video }) => (video.ended = true),
+    (p) => p.finish(),
+    (p) => p.leave(),
+    ...["pause", "playing", "seeking", "ended"].map(
+      (event) =>
+        ({ video }) =>
+          video.dispatchEvent(new Event(event)),
+    ),
+  ]) {
+    const p = waitingPlayer();
+    p.wait();
+    change(p);
+    const position = p.video.currentTime;
+    p.fire();
+    assert.equal(p.video.currentTime, position);
+  }
+});
+
 test("early unmute respects buffering, late play failures cannot replace a new session", async () => {
   const controls = {
     volume: { value: "0.5" },

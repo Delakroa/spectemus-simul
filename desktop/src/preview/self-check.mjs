@@ -21,10 +21,20 @@ export function noNetwork({ onClose }) {
   };
 }
 
-export async function verify(win, stats) {
+export async function verify(win, stats, switched) {
+  const full = typeof switched === "function";
   const root = app.getAppPath();
-  console.log("Preview: metadata and packaged assets");
-  assert(app.isPackaged && app.getName() === "Spectemus Simul P2P RC");
+  if (full) {
+    assert(existsSync(join(root, "src/main/main.mjs")));
+    if (app.isPackaged) {
+      assert(existsSync(join(process.resourcesPath, "sidecars")));
+      assert(existsSync(join(process.resourcesPath, "frontend/index.html")));
+    }
+  } else {
+    assert(app.isPackaged && app.getName() === "Spectemus Simul P2P RC");
+    assert(!existsSync(join(root, "src/main/main.mjs")));
+    assert(!existsSync(join(process.resourcesPath, "sidecars")));
+  }
   assert.equal(app.getVersion(), P2P_VERSION);
   for (const resource of [
     "dist/room.js",
@@ -36,13 +46,9 @@ export async function verify(win, stats) {
     "src/main/p2p-wire-preload.cjs",
   ])
     assert(existsSync(join(root, resource)));
-  for (const excluded of [
-    "src/main/main.mjs",
-    "src/test-support",
-    "src/main/p2p-video.test.mjs",
-  ])
-    assert(!existsSync(join(root, excluded)));
-  assert(!existsSync(join(process.resourcesPath, "sidecars")));
+  if (app.isPackaged)
+    for (const excluded of ["src/test-support", "src/main/p2p-video.test.mjs"])
+      assert(!existsSync(join(root, excluded)));
   async function until(fn) {
     for (let i = 0; i < 120; i++) {
       if (await fn()) return;
@@ -59,7 +65,8 @@ export async function verify(win, stats) {
   };
   assert(
     await run(
-      "typeof require==='undefined' && !window.wire && !!window.spectemusRoom && !window.spectemusRoom.canLan",
+      "typeof require==='undefined' && !window.wire && !!window.spectemusRoom && window.spectemusRoom.canLan === " +
+        full,
     ),
   );
   await visible("buildVersion");
@@ -69,6 +76,11 @@ export async function verify(win, stats) {
   );
   await click("create");
   await click("copy");
+  if (full) {
+    assert(!(await run("document.getElementById('openLan')")));
+    assert.equal(await run("window.spectemusRoom.invoke('lan',0)"), false);
+    assert(!switched());
+  }
   await until(() => !!invitation);
   await click("qr");
   await visible("qrCode");
@@ -86,10 +98,26 @@ export async function verify(win, stats) {
   assert.equal(JSON.parse(stats.report()).attempts, 0);
   await click("leave");
   await visible("create");
+  if (full) {
+    assert.equal(
+      await run("window.spectemusRoom.invoke('lan',0,'extra')"),
+      false,
+    );
+    await click("openLan");
+    await until(switched);
+    assert.equal(await run("window.spectemusRoom.invoke('lan',0)"), false);
+  }
   console.log(
     "Preview: one window, invite, automatic wait, QR, guest verification, leave",
   );
-  writeFileSync(join(app.getPath("userData"), "preview-check.ok"), P2P_BUILD, {
-    flag: "wx",
-  });
+  writeFileSync(
+    join(
+      app.getPath("userData"),
+      full ? "desktop-check.ok" : "preview-check.ok",
+    ),
+    P2P_BUILD,
+    {
+      flag: "wx",
+    },
+  );
 }

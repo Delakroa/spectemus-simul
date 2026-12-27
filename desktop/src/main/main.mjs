@@ -81,10 +81,12 @@ const shutdownCoordinator = createShutdownCoordinator({
   stopSupervisor: () => Promise.allSettled([supervisor.stop(), hostCleanup]),
 });
 
+const checkDesktop = process.argv.includes("--spectemus-desktop-check");
 const guestOnly = process.argv.includes(DIRECT_GUEST_ARG);
 const p2pOnly = !guestOnly && p2pHostEnabled();
 const p2pGuest = process.argv.includes("--p2p-guest");
 const isPrimaryInstance = acquireDesktopInstanceLock(app, (_event, argv) => {
+  if (checkDesktop) return;
   if (guestOnly || argv.includes(DIRECT_GUEST_ARG))
     void app.whenReady().then(showGuestWindow);
   else if (p2pOnly) void app.whenReady().then(showP2pWindow);
@@ -92,7 +94,33 @@ const isPrimaryInstance = acquireDesktopInstanceLock(app, (_event, argv) => {
 });
 
 if (isPrimaryInstance) {
+  if (checkDesktop) {
+    app.commandLine.appendSwitch("mute-audio");
+    setTimeout(() => app.exit(2), 30000).unref();
+  }
   app.whenReady().then(async () => {
+    if (checkDesktop) {
+      // Offline packaging check. Never start a listener, read user keys, clear
+      // the media directory or install the LAN IPC surface in this mode.
+      try {
+        const check = await import("../preview/self-check.mjs");
+        let switched = false;
+        const direct = await showDirectHome({
+          connect: check.noNetwork,
+          loadIdentity: check.identity,
+          writeClipboard: check.capture,
+          onLan() {
+            switched = true;
+          },
+        });
+        await check.verify(direct.window, direct.stats, () => switched);
+        app.exit(0);
+      } catch {
+        console.error("Desktop: offline startup check failed");
+        app.exit(1);
+      }
+      return;
+    }
     if (guestOnly) {
       showGuestWindow();
       return;
@@ -276,8 +304,14 @@ if (isPrimaryInstance) {
 
     // Load the local room without opening LAN listeners. The existing LAN
     // gateway and renderer still own their complete lifecycle after opt-in.
-    const { openTogetherWindow } = await import("./together-window.mjs");
-    const direct = openTogetherWindow({
+    await showDirectHome();
+  });
+}
+
+async function showDirectHome(check) {
+  const { openTogetherWindow } = await import("./together-window.mjs");
+  const direct = openTogetherWindow(
+    check ?? {
       loadIdentity: loadHostIdentity,
       onLan() {
         if (mainWindow !== direct.window || quitting) return;
@@ -285,13 +319,14 @@ if (isPrimaryInstance) {
         direct.window.close();
         void startDesktopHost(process.env.SPECTEMUS_LAN_IP);
       },
-    });
-    mainWindow = direct.window;
-    direct.window.once("closed", () => {
-      if (mainWindow === direct.window) mainWindow = undefined;
-    });
-    await direct.ready;
+    },
+  );
+  mainWindow = direct.window;
+  direct.window.once("closed", () => {
+    if (mainWindow === direct.window) mainWindow = undefined;
   });
+  await direct.ready;
+  return direct;
 }
 
 async function startDesktopHost(preferredLanAddress) {
