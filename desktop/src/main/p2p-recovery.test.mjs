@@ -415,3 +415,40 @@ test("the original approved path is still valid when restored before confirmatio
   assert(b.pair()[0].authorizePath("A"));
   b.admit();
 });
+
+for (const part of ["data", "end"])
+  test(
+    "v4: loss of " +
+      part +
+      " ACK pauses, retires both wires and permits a fresh grant",
+    async (t) => {
+      const b = await setup(t, true, true);
+      b.admit(true);
+      await b.send();
+      const [h, g] = b.pair();
+      const old = b.host.snapshot().connection.mediaId;
+      const guestId = b.guest.snapshot().connection.mediaId;
+      const pending = b.host.sendPart(
+        old,
+        1,
+        part === "end" ? new Uint8Array() : Uint8Array.of(7),
+      );
+      assert(g.receive(h.frames.shift()));
+      assert(b.guest.appended(guestId, 1, 1));
+      assert.equal(g.frames.length, 1);
+      // Drop the reply. Closing the failed wire causes the peer's channel close.
+      b.advance(5501);
+      assert.equal(await pending, false);
+      assert.equal(b.host.snapshot().connection.phase, "RECOVERING");
+      assert(h.closed);
+      g.onClose("LINK_LOST");
+      assert.equal(b.guest.snapshot().connection.phase, "RECOVERING");
+      assert(!h.receive(g.frames.shift()));
+      b.advance(750);
+      b.admit();
+      assert.equal(b.host.snapshot().connection.name, "Гость");
+      assert.notEqual(b.host.snapshot().connection.mediaId, old);
+      assert(!b.guest.appended(guestId, 1, 1));
+      await b.send();
+    },
+  );

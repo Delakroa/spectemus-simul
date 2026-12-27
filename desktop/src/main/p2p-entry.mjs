@@ -23,6 +23,8 @@ function controller({
   function notify() {
     if (disposed) return;
     try {
+      if (current?.session.guestName && connection.phase === "RECOVERING")
+        connection = { ...connection, name: current.session.guestName };
       publish(snapshot());
     } catch {
       disposed = true;
@@ -214,6 +216,10 @@ function controller({
       if (connection.phase === "ADMITTED") {
         if (!active()) throw Error("EXPIRED");
         if (together && !lease.admitted()) throw Error("EXPIRED");
+        if (together && session.role === "host") {
+          if (!resuming) session.guestName = connection.name;
+          else connection = { ...connection, name: session.guestName };
+        }
         if (session.recover && !resuming)
           session.recovery = run.auth.recovery();
         function prepareMovie(offset) {

@@ -39,6 +39,8 @@ function createLocalClip(el, publish) {
     const video = document.createElement("video");
     const clip = (current = {
       video,
+      pauseRequested: false,
+      generation: 0,
       events: new AbortController(),
       url: URL.createObjectURL(file),
     });
@@ -126,7 +128,7 @@ function createLocalClip(el, publish) {
     input.click();
   };
   seek.oninput = () => {
-    if (!current?.ready) return;
+    if (!current?.ready || seek.disabled) return;
     const v = current.video;
     share.disabled = true;
     v.currentTime = Math.min(v.duration, Math.max(0, seek.valueAsNumber));
@@ -155,18 +157,22 @@ function createLocalClip(el, publish) {
     if (!clip?.live || pause.disabled) return;
     const v = clip.video;
     if (!v.paused) {
+      clip.pauseRequested = true;
       v.pause();
       pause.textContent = "Продолжить";
       return;
     }
+    const generation = clip.generation;
+    const same = () => current === clip && clip.generation === generation;
+    clip.pauseRequested = false;
     pause.disabled = true;
     try {
       await v.play();
-      if (current === clip) pause.textContent = "Пауза";
+      if (same()) pause.textContent = "Пауза";
     } catch {
-      if (current === clip) clip.fail();
+      if (same()) clip.fail();
     } finally {
-      if (current === clip) pause.disabled = false;
+      if (same()) pause.disabled = false;
     }
   };
   return {

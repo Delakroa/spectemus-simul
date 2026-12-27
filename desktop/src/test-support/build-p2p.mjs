@@ -1,3 +1,4 @@
+import { P2P_BUILD } from "../preview/diagnostics.mjs";
 import { build } from "esbuild";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -47,7 +48,10 @@ if (
     platform: "browser",
     jsx: "automatic",
     minify: true,
-    define: { "process.env.NODE_ENV": '"production"' },
+    define: {
+      __P2P_BUILD__: JSON.stringify(P2P_BUILD),
+      "process.env.NODE_ENV": '"production"',
+    },
     outfile: join(main, "../../dist/room.js"),
   });
   await copyFile(
