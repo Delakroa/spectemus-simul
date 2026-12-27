@@ -194,6 +194,26 @@ async function smoke() {
           }),
   };
   const loseEnd = process.argv.includes("--lose-end");
+  const slowLink = process.argv.includes("--slow-link");
+  let hold = false,
+    delayed = false;
+  if (slowLink) {
+    assert(file && !repeat && !routes && !loseEnd && !sustain && !drift);
+    const connect = options.connect;
+    options.connect = (opts) => {
+      const wire = connect(opts);
+      if (opts.config.role !== "guest") return wire;
+      return {
+        ...wire,
+        post(bytes) {
+          if (hold && !delayed && readPacket(bytes, 4)?.kind === ACK) {
+            delayed = true;
+            setTimeout(() => wire.post(bytes), 3200);
+          } else wire.post(bytes);
+        },
+      };
+    };
+  }
   const retryContact = process.argv.includes("--retry-contact");
   if (retryContact) {
     assert(!online && !routes && !loseEnd);
@@ -429,7 +449,11 @@ async function smoke() {
       })()`,
       );
     }
-    await clip.start("movie");
+    await clip.start(repeat ? "replace-invalid" : "movie");
+    if (repeat)
+      console.log(
+        "Rejected an audio-only file, selected the next movie without leaving.",
+      );
     if (atStartup) {
       assert(await run(host, "typeof finishOldResume==='function'"));
       await changePath();
@@ -555,6 +579,34 @@ async function smoke() {
     );
   }
   await capture(guest, "watch");
+  if (slowLink) {
+    hold = true;
+    await until(
+      host,
+      "el('pause').disabled && el('pause').textContent==='Ждём сеть…' && document.querySelector('#localPreview video').paused",
+      "source held",
+    );
+    assert(delayed);
+    await until(
+      host,
+      "!el('pause').disabled && !document.querySelector('#localPreview video').paused",
+      "source released",
+    );
+    await visible(host, "choose");
+    for (const [w, key] of [
+      [host, "monitorVideo"],
+      [guest, "video"],
+    ]) {
+      assert(
+        await run(w, item(key) + ".ended && " + item(key) + ".currentTime>17"),
+      );
+      assert.equal(JSON.parse(w.stats.report()).completedTransfers, 1);
+    }
+    noFurtherSearch();
+    console.log(
+      "Slow link: 3.2 s receipt delay, held source, both decoders finished without reconnect.",
+    );
+  }
   if (liveRoute) {
     // Model only the DOM fullscreen boundary. Keep the system desktop untouched.
     await run(

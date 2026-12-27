@@ -40,15 +40,20 @@ function directReserve(ranges, position) {
 function createDirectBuffer() {
   let target = 1.65;
   let catchUp = false;
+  let refillAt = -Infinity,
+    reserve = 2;
   return (ahead, end) => {
     if (end) {
       target = 0;
       catchUp = false;
     } else if (ahead < 0.2 && !target) {
-      target = 2;
+      const now = performance.now();
+      reserve = now - refillAt < 20000 ? Math.min(3.5, reserve + 0.5) : 2;
+      refillAt = now;
+      target = reserve;
     }
     if (ahead >= target) target = 0;
-    catchUp = !end && ahead > (catchUp ? 2 : 3.2);
+    catchUp = !end && ahead > (catchUp ? reserve : reserve + 1.2);
     return { target, rate: catchUp ? 1.04 : 1 };
   };
 }
