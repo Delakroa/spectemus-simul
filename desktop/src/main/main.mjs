@@ -113,14 +113,14 @@ if (isPrimaryInstance) {
       ]);
     menu.append(
       new MenuItem({
-        label: "Гость",
-        submenu: [{ label: "Прямое подключение…", click: showGuestWindow }],
-      }),
-    );
-    menu.append(
-      new MenuItem({
-        label: "Хост",
-        submenu: [{ label: "Прямая комната…", click: showDirectHostWindow }],
+        label: "Дополнительно",
+        submenu: [
+          { label: "Войти по адресу хоста…", click: showGuestWindow },
+          {
+            label: "Создать комнату с указанием адреса…",
+            click: showDirectHostWindow,
+          },
+        ],
       }),
     );
     Menu.setApplicationMenu(menu);
@@ -274,8 +274,23 @@ if (isPrimaryInstance) {
       deviceBinding.submitPublicConnectionEvent(payload),
     );
 
-    mainWindow = createWindow();
-    await startDesktopHost(process.env.SPECTEMUS_LAN_IP);
+    // Load the local room without opening LAN listeners. The existing LAN
+    // gateway and renderer still own their complete lifecycle after opt-in.
+    const { openTogetherWindow } = await import("./together-window.mjs");
+    const direct = openTogetherWindow({
+      loadIdentity: loadHostIdentity,
+      onLan() {
+        if (mainWindow !== direct.window || quitting) return;
+        mainWindow = createWindow();
+        direct.window.close();
+        void startDesktopHost(process.env.SPECTEMUS_LAN_IP);
+      },
+    });
+    mainWindow = direct.window;
+    direct.window.once("closed", () => {
+      if (mainWindow === direct.window) mainWindow = undefined;
+    });
+    await direct.ready;
   });
 }
 

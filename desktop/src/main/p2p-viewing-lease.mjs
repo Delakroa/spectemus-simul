@@ -6,11 +6,13 @@ export function createViewingLease(
   expire,
   wall = Date.now,
   monotonic = () => performance.now(),
+  waitForInvite = false,
 ) {
   const started = wall();
   let time = 0,
     tick = monotonic();
-  let until = IDLE_MS,
+  let until = waitForInvite ? 600_000 : IDLE_MS,
+    startedViewing = false,
     requireVpn = false,
     closed = false,
     timer;
@@ -23,6 +25,15 @@ export function createViewingLease(
   function valid(time) {
     if (time >= until) closed = true;
     return !closed;
+  }
+  function extend(time, duration) {
+    const next = Math.min(VIEWING_LIMIT_MS, time + duration);
+    if (next < until) {
+      clearTimeout(timer);
+      timer = setTimeout(check, Math.ceil(next - time));
+      timer.unref();
+    }
+    until = next;
   }
   function check() {
     const time = elapsed();
@@ -43,10 +54,18 @@ export function createViewingLease(
       return true;
     },
     active: () => valid(elapsed()),
+    admitted() {
+      const time = elapsed();
+      if (!valid(time)) return false;
+      // One grace period for choosing the movie. Reconnect cannot renew it.
+      if (!startedViewing) extend(time, 300_000);
+      startedViewing = true;
+      return true;
+    },
     progress() {
       const time = elapsed();
       if (!valid(time)) return false;
-      until = Math.min(VIEWING_LIMIT_MS, time + IDLE_MS);
+      extend(time, IDLE_MS);
       return true;
     },
     close() {

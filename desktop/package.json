@@ -8,7 +8,8 @@
   "type": "module",
   "main": "src/main/main.mjs",
   "scripts": {
-    "dev": "electron .",
+    "dev": "pnpm build:p2p && electron .",
+    "test:together": "pnpm build:p2p && electron src/test-support/together-smoke.mjs",
     "test:p2p-invite": "electron src/test-support/p2p-host-smoke.mjs",
     "test:p2p": "electron src/test-support/p2p-smoke.mjs",
     "test:p2p-admission": "electron src/test-support/p2p-admission-smoke.mjs",
@@ -49,7 +50,10 @@
       "output": "release"
     },
     "files": [
-      "src/main/**/*"
+      "src/main/**/*",
+      "src/preview/diagnostics.mjs",
+      "dist/p2p-wire.{js,html}",
+      "dist/room.{js,html,css}"
     ],
     "extraResources": [
       {

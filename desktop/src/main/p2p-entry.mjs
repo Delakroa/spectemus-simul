@@ -15,6 +15,7 @@ function controller({
   snapshot,
   deliver,
   roomOpen = () => true,
+  together = false,
 }) {
   let current,
     connection = { phase: "OFF" },
@@ -51,12 +52,23 @@ function controller({
       budget: createVideoBudget(),
       attempts: 0,
     };
-    session.lease = createViewingLease(() => {
-      if (current?.session !== session) return;
-      stop("TIMEOUT");
-      notify();
-    });
-    launch(session, config, bind, false);
+    const waitForInvite = together && config.role === "host";
+    session.lease = createViewingLease(
+      () => {
+        if (current?.session !== session) return;
+        stop("TIMEOUT");
+        notify();
+      },
+      undefined,
+      undefined,
+      waitForInvite,
+    );
+    launch(
+      session,
+      waitForInvite ? { ...config, waitForInvite } : config,
+      bind,
+      false,
+    );
   }
   function launch(session, config, bind, resuming) {
     const run = { session };
@@ -158,6 +170,7 @@ function controller({
       connection = run.auth.snapshot();
       if (connection.phase === "ADMITTED") {
         if (!active()) throw Error("EXPIRED");
+        if (together && !resuming && !lease.admitted()) throw Error("EXPIRED");
         if (session.recover && !resuming)
           session.recovery = run.auth.recovery();
         run.media = createVideoGate({

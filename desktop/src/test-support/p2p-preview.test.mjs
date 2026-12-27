@@ -33,7 +33,7 @@ test("preview reports only counters and fixed codes, not a room or payload", () 
   assert.equal(report().stage, "TRANSFER");
   handlers.onClose("private");
   assert.deepEqual(report(), {
-    build: "SPS-764",
+    build: "SPS-765",
     protocol: 3,
     platform: process.platform,
     arch: process.arch,
@@ -72,7 +72,7 @@ test("late control and media callbacks cannot overwrite a new role or recovery",
   assert.equal(report().acknowledgements, 0);
 });
 
-test("preview and ordinary desktop do not share startup, resources or output", () => {
+test("preview and ordinary desktop do not share startup, profile or output", () => {
   const read = (path) =>
     JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
   const preview = read("../preview/builder.json"),
@@ -81,7 +81,12 @@ test("preview and ordinary desktop do not share startup, resources or output", (
   assert.notEqual(normal.build.productName, preview.productName);
   assert.notEqual(normal.name, preview.extraMetadata.name);
   assert.equal(normal.main, "src/main/main.mjs");
-  assert.deepEqual(normal.build.files, ["src/main/**/*"]);
+  assert.deepEqual(normal.build.files, [
+    "src/main/**/*",
+    "src/preview/diagnostics.mjs",
+    "dist/p2p-wire.{js,html}",
+    "dist/room.{js,html,css}",
+  ]);
   assert.equal(preview.extraMetadata.main, "src/preview/start.mjs");
   assert.equal(preview.extraMetadata.productName, preview.productName);
   assert.equal(preview.directories.output, "release/p2p");

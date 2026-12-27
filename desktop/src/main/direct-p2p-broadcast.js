@@ -295,6 +295,10 @@ function createDirectBroadcast(api, el) {
   };
   window.addEventListener("pagehide", reset);
   return {
+    dispose() {
+      window.removeEventListener("pagehide", reset);
+      reset();
+    },
     authorize(grant, recovering = false) {
       if (recovering && run?.clip && !run.finished) {
         const old = run;

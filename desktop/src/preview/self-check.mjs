@@ -1,23 +1,34 @@
 // Offline probe of the actual packaged windows. No saved keys or public nodes.
 import { app } from "electron";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { createDirectHostIdentity } from "../main/direct-invite.mjs";
 
 export const identity = createDirectHostIdentity;
-export function noNetwork() {
-  app.exit(3);
-  throw Error("UNEXPECTED_CONNECTION");
+let invitation;
+export function capture(value) {
+  invitation = value;
+}
+export function noNetwork({ onClose }) {
+  return {
+    close() {
+      onClose("CLOSED");
+    },
+  };
 }
 
-export async function verify(chooser, current, stats) {
+export async function verify(win, stats) {
   const root = app.getAppPath();
   console.log("Preview: metadata and packaged assets");
   assert(app.isPackaged && app.getName() === "Spectemus P2P Preview");
   for (const resource of [
+    "dist/room.js",
+    "dist/room.html",
+    "dist/room.css",
+    "src/main/together-preload.cjs",
     "dist/p2p-wire.js",
     "dist/p2p-wire.html",
     "src/main/p2p-wire-preload.cjs",
@@ -37,58 +48,41 @@ export async function verify(chooser, current, stats) {
     }
     throw Error("NOT_READY");
   }
-  for (const role of ["host", "guest"]) {
-    console.log("Preview: opening", role);
-    await chooser.webContents.executeJavaScript(
-      `document.getElementById("${role}").click()`,
-      true,
-    );
-    await until(() => current()?.isVisible());
-    console.log("Preview: role window visible", role);
-    const win = current();
-    const run = (script) => win.webContents.executeJavaScript(script, true);
-    assert(await run("typeof require==='undefined' && !window.wire"));
-    if (role === "host") {
-      assert(
-        await run("!!window.spectemusP2pHost && !window.spectemusP2pGuest"),
-      );
-      console.log("Preview: host bridge ready");
-      assert(
-        await run(
-          "window.spectemusP2pHost.snapshot().then(s => s?.phase === 'idle')",
-        ),
-      );
-      await until(() => run("!!el('start').offsetWidth"));
-      console.log("Preview: creating invitation");
-      await run("el('start').click()");
-      console.log("Preview: offline invitation and QR");
-      await until(() => run("!!el('qr').offsetWidth"));
-      await run("el('qr').click()");
-      await until(() => run("!!el('canvas').offsetWidth"));
-    } else {
-      assert(
-        await run("!!window.spectemusP2pGuest && !window.spectemusP2pHost"),
-      );
-      const issuedAt = Math.floor(Date.now() / 1000);
-      console.log("Preview: guest verification");
-      const link = identity().createP2pInvitation({
-        roomId: randomBytes(16).toString("base64url"),
-        issuedAt,
-        expiresAt: issuedAt + 120,
-      });
-      await run(
-        `el('name').value='Preview';el('link').value=${JSON.stringify(link)};el('preview').click()`,
-      );
-      await until(() =>
-        run("!!el('confirm').offsetWidth && !el('link').value"),
-      );
-    }
-    assert.equal(JSON.parse(stats.report()).attempts, 0);
-    win.close();
-    await until(() => !current() && chooser.isVisible());
-  }
-  console.log("Preview: returning to role selection");
-  writeFileSync(join(app.getPath("userData"), "preview-check.ok"), "SPS-764", {
+  const run = (script) => win.webContents.executeJavaScript(script, true);
+  const visible = (id) =>
+    until(() => run("!!document.getElementById('" + id + "')?.offsetWidth"));
+  const click = async (id) => {
+    await visible(id);
+    await run("document.getElementById('" + id + "').click()");
+  };
+  assert(
+    await run(
+      "typeof require==='undefined' && !window.wire && !!window.spectemusRoom && !window.spectemusRoom.canLan",
+    ),
+  );
+  await click("create");
+  await click("copy");
+  await until(() => !!invitation);
+  await click("qr");
+  await visible("qrCode");
+  assert.equal(JSON.parse(stats.report()).attempts, 1);
+  await click("leave");
+  await visible("link");
+  await run(
+    "document.getElementById('link').value=" +
+      JSON.stringify(invitation) +
+      ";void 0",
+  );
+  await click("join");
+  await visible("confirm");
+  assert(await run("!document.getElementById('link')"));
+  assert.equal(JSON.parse(stats.report()).attempts, 0);
+  await click("leave");
+  await visible("create");
+  console.log(
+    "Preview: one window, invite, automatic wait, QR, guest verification, leave",
+  );
+  writeFileSync(join(app.getPath("userData"), "preview-check.ok"), "SPS-765", {
     flag: "wx",
   });
 }

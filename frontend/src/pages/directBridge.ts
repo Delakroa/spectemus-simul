@@ -1,0 +1,45 @@
+export interface RoomState {
+  role: "guest" | "host";
+  id: number;
+  name: string;
+  phase: string;
+  inviteId?: string;
+  reviewId?: string;
+  hostFingerprint?: string;
+  secondsLeft?: number;
+  roomSecondsLeft?: number;
+  connection: { phase: string; code?: string; name?: string; requestId?: string; mediaId?: string };
+}
+export interface Qr {
+  size: number;
+  pixels: number[];
+}
+type PartListener = (id: string, seq: number, bytes: Uint8Array) => void;
+interface RoomBridge {
+  canLan: boolean;
+  onState: (listener: (state: RoomState) => void) => () => void;
+  onPart: (listener: PartListener) => () => void;
+  invoke: (command: string, id: number, ...args: unknown[]) => Promise<unknown>;
+}
+export interface MediaControl {
+  authorize: (id?: string, recovering?: boolean) => void;
+  dispose: () => void;
+}
+type Method = (...args: unknown[]) => Promise<unknown>;
+type Factory = (
+  api: {
+    sendPart: Method;
+    appended: Method;
+    failVideo: Method;
+    onPart: (listener: PartListener) => void;
+  },
+  element: (id: string) => HTMLElement | null,
+) => MediaControl;
+declare global {
+  interface Window {
+    spectemusRoom: RoomBridge;
+    connectionLabel: (phase: string) => string;
+    createDirectPlayer: Factory;
+    createDirectBroadcast: Factory;
+  }
+}
