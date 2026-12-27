@@ -438,6 +438,10 @@ for (const part of ["data", "end"])
       assert.equal(g.frames.length, 1);
       // Drop the reply. Closing the failed wire causes the peer's channel close.
       b.advance(5501);
+      if (part === "end") {
+        assert.equal(b.host.snapshot().connection.phase, "ADMITTED");
+        b.advance(11000);
+      }
       assert.equal(await pending, false);
       assert.equal(b.host.snapshot().connection.phase, "RECOVERING");
       assert(h.closed);

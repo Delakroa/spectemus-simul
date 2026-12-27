@@ -88,7 +88,9 @@ export function createVideoGate({
         // transport interruption, not evidence that the file is corrupt.
         () =>
           fail(host && (continuous || !last) ? "LINK_LOST" : "MEDIA_FAILED"),
-        ackMs,
+        // v4 confirms END after rendering the buffered tail (at most
+        // ten seconds). Keep normal frame timeouts unchanged.
+        continuous && last ? ackMs + 11000 : ackMs,
       ),
     };
     pending.timer.unref();

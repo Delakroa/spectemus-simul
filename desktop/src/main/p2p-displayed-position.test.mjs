@@ -73,3 +73,39 @@ test("display history remains usable across many rolling windows", () => {
     assert.equal(host.position, 25 + Math.max(i - 7, 0) * 0.5);
   }
 });
+
+const align = renderer("player", "createMonitorAlignment");
+
+test("monitor follows persistent frame drift, not receipt time or individual delayed frames", () => {
+  const update = align();
+  for (let n = 0; n < 6; n++)
+    assert.equal(update(n, ranges((n + 1) * 0.5), 0, 0), undefined);
+  assert.equal(update(6, ranges(3.5), 5, 3), undefined);
+  assert.equal(update(7, ranges(4), 6, 4), 1.08);
+  assert.equal(update(8, ranges(4.5), 4, 7), undefined);
+  assert.equal(update(9, ranges(5), 5, 8), 0.92);
+  assert.equal(update(10, ranges(5.1), 11, 10), undefined);
+  assert.equal(update(11, ranges(5.1), 11, 12), undefined);
+  assert.equal(update(12, ranges(5.5), 0, 9), undefined);
+});
+
+test("monitor discards old prefixes and converges after either decoder stalls", () => {
+  for (const sign of [-1, 1]) {
+    const update = align();
+    let local = -2 + sign * 1.25;
+    for (let n = 0; n < 260; n++) {
+      const guest = n * 0.45 - 2;
+      const rate =
+        update(
+          n,
+          ranges((n + 1) * 0.45),
+          Math.floor(guest / 0.45),
+          Math.floor(local / 0.45),
+        ) ?? 1;
+      local += 0.45 * rate;
+    }
+    assert(Math.abs(local - (260 * 0.45 - 2)) < 0.5);
+    assert.equal(update(260, ranges(120), 1, 256), undefined);
+    assert.equal(update(261, ranges(121), 2, 257), undefined);
+  }
+});
