@@ -39,7 +39,7 @@ try {
   run(executable, ["--user-data-dir=" + profile, "--p2p-preview-check"]);
   assert.equal(
     readFileSync(join(profile, "preview-check.ok"), "utf8"),
-    "SPS-769",
+    "SPS-770",
   );
   console.log(
     "PASS: extracted preview, role selection, host QR, guest verification, offline, no sidecars",

@@ -89,6 +89,25 @@ test("guest only contacts discovery after local review; role cannot be elevated"
   assert.equal(wires[1].config.role, "guest");
 });
 
+test("legacy and expired signed invitations stop before discovery", async (t) => {
+  const { invoke, last, wires } = setup(t);
+  const identity = createDirectHostIdentity();
+  for (const phase of ["incompatible", "expired"]) {
+    const issuedAt =
+      Math.floor(Date.now() / 1000) - (phase === "expired" ? 1000 : 0);
+    const link = identity.createP2pInvitation({
+      roomId: Buffer.alloc(16, 1).toString("base64url"),
+      issuedAt,
+      expiresAt: issuedAt + 600,
+    });
+    await invoke("join", 0, link, "Guest", true);
+    assert.equal(last().phase, phase);
+    assert(!last().reviewId);
+    await invoke("leave", last().id);
+  }
+  assert.equal(wires.length, 0);
+});
+
 test("abandoning a pending identity load never opens a wire for the next screen", async (t) => {
   const identity = Promise.withResolvers();
   const { invoke, last, wires } = setup(t, () => identity.promise);

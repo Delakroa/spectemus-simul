@@ -41,6 +41,16 @@ test("real signed payload and header conform to the contract after host key rest
   const url = restored.createP2pInvitation(options());
   const encoded = url.slice(P2P_INVITE_PREFIX.length).split(".")[0];
   assert(ajv.compile(schema)(payloadOf(url)));
+  const roomLink = restored.createP2pInvitation({
+    ...options(),
+    mediaVersion: 4,
+  });
+  assert(ajv.compile(schema)(payloadOf(roomLink)));
+  assert.equal(parseP2pInvitation(roomLink, { now }).mediaVersion, 4);
+  assert.throws(
+    () => restored.createP2pInvitation({ ...options(), mediaVersion: 3 }),
+    /P2P_INVITE_INVALID/,
+  );
   assert(
     ajv.compile({ $ref: schema.$id + "#/$defs/protectedHeader" })(
       JSON.parse(Buffer.from(encoded, "base64url")),

@@ -147,3 +147,18 @@ test("reject empty, unsupported, oversized dimensions, indefinite and stalled vi
   assert.equal(revoked.length, 5);
   assert(el("controls").hidden);
 });
+
+test("MKV and MOV require a decoded preview before sharing; discard releases local URL", () => {
+  const { el, control, picker, video, published, revoked } = bench();
+  control.authorize("current");
+  for (const name of ["episode.MKV", "trailer.mov"]) {
+    picker(name)();
+    el("share").onclick();
+    assert(el("controls").hidden);
+    loaded(video());
+    assert(!el("controls").hidden);
+    el("discard").onclick();
+    assert.equal(revoked.at(-1), "blob:" + name);
+  }
+  assert.equal(published.length, 0);
+});

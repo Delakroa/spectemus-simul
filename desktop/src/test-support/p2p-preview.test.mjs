@@ -36,7 +36,7 @@ test("preview reports only counters and fixed codes, not a room or payload", () 
   assert.equal(report().stage, "TRANSFER");
   handlers.onClose("private");
   assert.deepEqual(report(), {
-    build: "SPS-769",
+    build: "SPS-770",
     protocol: 4,
     platform: process.platform,
     arch: process.arch,

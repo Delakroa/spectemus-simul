@@ -4,7 +4,9 @@ function createLocalClip(el, publish) {
     seek = el("seek"),
     share = el("share"),
     pause = el("pause");
-  const help = "MP4, M4V или WebM · до 4K. Выбор файла не запускает показ.";
+  const formats = [".mp4", ".m4v", ".webm", ".mkv", ".mov"];
+  const help =
+    "MP4, M4V, WebM, MKV и MOV · до 4K. Проверим поддержку перед показом.";
   let grant, current;
   function clear() {
     const old = current;
@@ -34,8 +36,11 @@ function createLocalClip(el, publish) {
   }
   function select(file) {
     clear();
-    if (!file.size || !/\.(mp4|m4v|webm)$/i.test(file.name))
-      return reject("Выберите непустое видео MP4, M4V или WebM.");
+    if (
+      !file.size ||
+      !formats.some((ext) => file.name.toLowerCase().endsWith(ext))
+    )
+      return reject("Выберите непустое видео MP4, M4V, WebM, MKV или MOV.");
     const video = document.createElement("video");
     const clip = (current = {
       video,
@@ -50,7 +55,7 @@ function createLocalClip(el, publish) {
       if (clip.live) clip.fail();
       else
         reject(
-          "Видео не открылось. Попробуйте MP4 (H.264/AAC) или WebM (VP8/Opus).",
+          "Видео не открылось. Возможно, не поддерживается кодек. Попробуйте MP4 (H.264/AAC) или WebM (VP8/Opus).",
         );
     }
     function guard() {
@@ -120,7 +125,7 @@ function createLocalClip(el, publish) {
     const ticket = grant,
       input = document.createElement("input");
     input.type = "file";
-    input.accept = ".mp4,.m4v,.webm";
+    input.accept = formats.join(",");
     input.onchange = () => {
       const file = input.files[0];
       if (file && grant === ticket && !current?.live) select(file);

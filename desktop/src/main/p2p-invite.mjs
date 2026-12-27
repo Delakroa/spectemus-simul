@@ -27,6 +27,7 @@ const fields = [
   "issuedAt",
   "expiresAt",
 ];
+const continuousFields = [...fields, "mediaVersion"];
 const verified = new WeakMap();
 const spki = (key) => key.export({ type: "spki", format: "der" });
 const digest = (value) => createHash("sha256").update(value).digest();
@@ -35,8 +36,9 @@ function invalid() {
   throw Error("P2P_INVITE_INVALID");
 }
 function validate(payload) {
+  const keys = payload?.mediaVersion === 4 ? continuousFields : fields;
   if (
-    !exact(payload, fields) ||
+    !exact(payload, keys) ||
     payload.schemaVersion !== 1 ||
     !opaque(payload.roomId, 16) ||
     !opaque(payload.inviteId, 16) ||
@@ -50,13 +52,17 @@ function validate(payload) {
     payload.expiresAt - payload.issuedAt > P2P_TTL_SECONDS
   )
     invalid();
-  return Buffer.from(JSON.stringify(payload, fields)).toString("base64url");
+  return Buffer.from(JSON.stringify(payload, keys)).toString("base64url");
 }
 
-export function signP2pInvitation(key, { roomId, issuedAt, expiresAt }) {
+export function signP2pInvitation(
+  key,
+  { roomId, issuedAt, expiresAt, mediaVersion },
+) {
   if (key.asymmetricKeyType !== "ed25519") invalid();
   const data = validate({
     schemaVersion: 1,
+    ...(mediaVersion === undefined ? {} : { mediaVersion }),
     roomId,
     inviteId: randomBytes(16).toString("base64url"),
     hostPublicKey: spki(createPublicKey(key)).toString("base64url"),
@@ -128,6 +134,7 @@ export function parseP2pInvitation(
   active(payload, now);
   const { roomId, inviteId, issuedAt, expiresAt } = payload;
   const summary = Object.freeze({
+    ...(payload.mediaVersion === 4 ? { mediaVersion: 4 } : {}),
     roomId,
     inviteId,
     issuedAt,

@@ -7,6 +7,9 @@
     "schemaVersion": {
       "const": 1
     },
+    "mediaVersion": {
+      "const": 4
+    },
     "roomId": {
       "type": "string",
       "minLength": 22,
