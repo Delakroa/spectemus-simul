@@ -78,6 +78,28 @@ function createDisplayedParts() {
   };
 }
 
+// Compare presented prefixes in the same encoded timeline. A chunk may
+// contain no complete frame. Never compare sequence numbers as milliseconds.
+function createMonitorAlignment() {
+  const ends = new Map();
+  let trend = 0;
+  return (seq, ranges, guest, local) => {
+    if (ranges.length) ends.set(seq + 1, ranges.end(ranges.length - 1));
+    if (ends.size > 192) ends.delete(ends.keys().next().value);
+    const gap = ends.get(guest) - ends.get(local);
+    if (!Number.isFinite(gap) || Math.abs(gap) < 0.3) {
+      trend = 0;
+      return undefined;
+    }
+    const sign = Math.sign(gap);
+    trend = Math.sign(trend) === sign ? sign * 2 : sign;
+    // Ignore a single late frame. Avoid seeks and never apply feedback
+    // to the source file, only to the local confidence monitor.
+    if (Math.abs(trend) < 2) return undefined;
+    return 1 + sign * Math.min(0.08, Math.abs(gap) * 0.08);
+  };
+}
+
 function createDirectPlayer(api, el) {
   const video = el("video"),
     status = el("movieState");
@@ -145,11 +167,20 @@ function createDirectPlayer(api, el) {
   function once(target, event, r, begin) {
     return new Promise((resolve, reject) => {
       const { signal } = r.events;
-      const cancel = () => reject(Error("CLOSED"));
+      // Bound the local drain even if the remote decoder already finished.
+      const timeout =
+        event === "ended"
+          ? setTimeout(() => reject(Error("END_TIMEOUT")), 15000)
+          : undefined;
+      const cancel = () => {
+        if (timeout !== undefined) clearTimeout(timeout);
+        reject(Error("CLOSED"));
+      };
       signal.addEventListener("abort", cancel, { once: true });
       target.addEventListener(
         event,
         () => {
+          if (timeout !== undefined) clearTimeout(timeout);
           signal.removeEventListener("abort", cancel);
           resolve();
         },
@@ -181,7 +212,10 @@ function createDirectPlayer(api, el) {
   function update(r) {
     if (r !== run || !r.hasMedia || video.ended) return;
     const ahead = directReserve(video.buffered, video.currentTime);
-    const { target, rate } = r.policy(ahead, r.end);
+    const policy = r.policy(ahead, r.end);
+    const { target } = policy;
+    const rate =
+      !target && !r.end && r.syncRate !== undefined ? r.syncRate : policy.rate;
     if (video.playbackRate !== rate) video.playbackRate = rate;
     el("reserve").textContent =
       "В запасе: " +
@@ -208,7 +242,7 @@ function createDirectPlayer(api, el) {
       });
     }
   }
-  api.onPart(async (id, seq, bytes, demo) => {
+  api.onPart(async (id, seq, bytes, demo, guestPrefix) => {
     // END confirms delivery, not presentation. Leave the guest buffer alone
     // until the host actually starts the next movie.
     if (run?.end && run.nextId === id && id) authorize(id, false, true);
@@ -257,7 +291,18 @@ function createDirectPlayer(api, el) {
       update(r);
       r.seq++;
       r.busy = false;
-      if (bytes.length) r.count = r.displayed.appended(seq, r.buffer.buffered);
+      if (bytes.length) {
+        r.count = r.displayed.appended(seq, r.buffer.buffered);
+        if (api.isMonitor && Number.isSafeInteger(guestPrefix)) {
+          r.syncRate = r.align(seq, r.buffer.buffered, guestPrefix, r.count);
+          update(r);
+        }
+      } else if (api.waitForEnd && !video.ended) {
+        // The last append only closes MSE. Do not let a new movie evict
+        // the tail that is still in the decoder.
+        await once(video, "ended", r, () => {});
+        if (run !== r) return;
+      }
       if (!(await api.appended(id, seq, r.count))) fail(r);
     } catch {
       fail(r);
@@ -331,6 +376,7 @@ function createDirectPlayer(api, el) {
       seq: 0,
       events: new AbortController(),
       policy: createDirectBuffer(),
+      align: createMonitorAlignment(),
       displayed: createDisplayedParts(),
       count: 0,
       request: 0,
@@ -338,7 +384,14 @@ function createDirectPlayer(api, el) {
     const options = { signal: r.events.signal };
     for (const event of ["timeupdate", "waiting", "resize"])
       video.addEventListener(event, () => update(r), options);
-    video.addEventListener("error", () => fail(r), options);
+    video.addEventListener(
+      "error",
+      () => {
+        if (r.end && r.nextId) authorize(r.nextId, false, true);
+        else if (video.error && r.source) fail(r);
+      },
+      options,
+    );
     video.addEventListener(
       "playing",
       () => {

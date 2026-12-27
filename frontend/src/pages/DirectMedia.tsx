@@ -20,6 +20,7 @@ export function DirectMedia({ room }: { room: RoomState }) {
     const elements = movie.current!;
     const controller = factory(
       {
+        waitForEnd: true,
         sendPart: call("sendPart"),
         appended: call("appended"),
         failVideo: call("failVideo"),

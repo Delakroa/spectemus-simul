@@ -49,6 +49,7 @@ function createHostMonitor(el, api) {
   const player = createDirectPlayer(
     {
       isMonitor: true,
+      waitForEnd: true,
       onPart(fn) {
         append = fn;
       },
@@ -150,8 +151,11 @@ function createDirectBroadcast(api, el) {
         const bytes = new Uint8Array(await blob.arrayBuffer());
         if (run !== r) return;
         const seq = r.seq++;
-        // END can rotate the grant in main before the IPC promise resolves.
-        if (monitor && !bytes.length) await monitor.append(r.id, seq, bytes);
+        // Let both decoders drain concurrently. The new grant may arrive
+        // before the local monitor presents its final frame.
+        const tail = monitor && !bytes.length;
+        if (tail) r.draining = true;
+        const localEnd = tail ? monitor.append(r.id, seq, bytes) : null;
         if (run !== r) return;
         const demo = seq === 0 && !r.clip && bytes.length > 0;
         const receipt = monitor
@@ -165,8 +169,14 @@ function createDirectBroadcast(api, el) {
         }
         if (!receipt) throw Error();
         if (run !== r) return;
+        if (tail) {
+          await localEnd;
+          if (run !== r) return;
+          r.draining = false;
+          if (r.next) return control.authorize(r.next);
+        }
         if (monitor && bytes.length)
-          await monitor.append(r.id, seq, bytes, demo);
+          await monitor.append(r.id, seq, bytes, demo, receipt.displayed);
         if (run !== r) return;
         r.checkpoints?.acknowledge(
           receipt.displayed,
@@ -368,6 +378,10 @@ function createDirectBroadcast(api, el) {
       reset();
     },
     authorize(grant, recovering = false) {
+      if (grant && run?.draining && !recovering) {
+        run.next = grant;
+        return;
+      }
       if (recovering) monitor?.suspend();
       else if (!grant) monitor?.clear();
       if (recovering && run?.clip && (!run.finished || monitor)) {

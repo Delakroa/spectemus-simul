@@ -128,7 +128,9 @@ async function smoke() {
   const routes =
     (process.argv.includes("--route") || liveRoute || atStartup) &&
     routeBench(changeHost ? "host" : "guest");
-  const fixtures = file && createClipFixtures(dir, 18);
+  const drift = process.argv.includes("--drift");
+  if (drift) assert(file && !repeat && !routes);
+  const fixtures = file && createClipFixtures(dir, drift ? 36 : 18);
   net = await localNetwork();
   const page = await buildWire({ dir, local: net });
   const addresses = Object.values(networkInterfaces())
@@ -320,7 +322,11 @@ async function smoke() {
       assert(await run(w, item(media) + ".muted"));
     }
     console.log("Both test tones start muted, volume and mute verified.");
+    await until(guest, item("video") + ".currentTime>9", "demo tail");
+    await run(guest, item("video") + ".currentTime-=1.1");
     await visible(host, "choose");
+    assert(await run(host, item("monitorVideo") + ".ended"));
+    assert(await run(guest, item("video") + ".ended"));
     await until(
       guest,
       "document.querySelector('video').ended && document.querySelector('video').currentTime>11",
@@ -419,6 +425,24 @@ async function smoke() {
     }
     console.log("Host minus guest, ms:", JSON.stringify(differences));
     assert(Math.max(...differences.map(Math.abs)) < 350);
+    if (drift) {
+      const guestBehind = process.argv.includes("--delay-guest");
+      await run(
+        guestBehind ? guest : host,
+        item(guestBehind ? "video" : "monitorVideo") + ".currentTime-=1.2",
+      );
+      await wait(350);
+      const before = await sample();
+      assert(guestBehind ? before > 850 : before < -850);
+      const trace = [];
+      for (let n = 0; n < 21; n++) {
+        await wait(1000);
+        trace.push(await sample());
+      }
+      console.log("Injected drift (ms):", before, JSON.stringify(trace));
+      assert(Math.max(...trace.slice(-3).map(Math.abs)) < 550);
+      assert(await run(guest, item("video") + ".currentTime>22"));
+    }
     assert(
       await run(
         host,
@@ -502,6 +526,8 @@ async function smoke() {
   await click(guest, "sound");
   if (repeat) {
     await visible(host, "choose");
+    assert(await run(host, item("monitorVideo") + ".ended"));
+    assert(await run(guest, item("video") + ".ended"));
     await until(
       guest,
       "document.querySelector('video').ended && document.querySelector('video').currentTime>17",
@@ -523,7 +549,7 @@ async function smoke() {
       "document.querySelector('#localPreview video')?.ended",
       "source finished",
     );
-    for (let i = 0; !lost && i < 60; i++) await wait(50);
+    for (let i = 0; !lost && i < 125; i++) await wait(50);
     assert(lost);
     assert.equal(JSON.parse(host.stats.report()).completedTransfers, 0);
     await until(

@@ -35,6 +35,7 @@ export interface MediaControl {
 type Method = (...args: unknown[]) => Promise<unknown>;
 type Factory = (
   api: {
+    waitForEnd: boolean;
     sendPart: Method;
     appended: Method;
     failVideo: Method;
