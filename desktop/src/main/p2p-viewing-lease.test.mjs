@@ -5,12 +5,17 @@ import { createProbeAccess } from "./p2p-access.mjs";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
-function setup(t) {
+function setup(t, waitForInvite = false) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
   let offset = 0,
     stops = 0;
   const wall = () => Date.now() + offset;
-  const lease = createViewingLease(() => stops++, wall, Date.now);
+  const lease = createViewingLease(
+    () => stops++,
+    wall,
+    Date.now,
+    waitForInvite,
+  );
   t.after(lease.close);
   return {
     lease,
@@ -21,6 +26,23 @@ function setup(t) {
   };
 }
 
+test("room host waits for a valid invitation, admission grants a single bounded picking period", (t) => {
+  const { lease, advance, stops } = setup(t, true);
+  advance(599999);
+  assert(lease.admitted());
+  advance(299999);
+  assert(lease.admitted());
+  advance(1);
+  assert.equal(stops(), 1);
+  assert(!lease.active());
+});
+test("shorter admission and media deadlines replace the long host timer", (t) => {
+  const { lease, advance, stops } = setup(t, true);
+  assert(lease.admitted());
+  assert(lease.progress());
+  advance(60000);
+  assert.equal(stops(), 1);
+});
 test("initial 60s expire even when route checks continue; late progress cannot reopen", (t) => {
   const { lease, advance, stops } = setup(t);
   advance(59999);

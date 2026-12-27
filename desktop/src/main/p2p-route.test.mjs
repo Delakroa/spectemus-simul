@@ -132,6 +132,30 @@ test("Windows: selects unique OS source, no bind or data, closes on errors and d
   assert.equal(tries, 3);
   assert.equal(closed, 3);
 });
+test("Windows: connect callback preserves an absent IPv6 route but rejects access errors and missing IPv4", async () => {
+  for (const [ip, code] of [
+    [V6, "ENETUNREACH"],
+    [V6, "EACCES"],
+    [V4, "ENETUNREACH"],
+  ]) {
+    const udp = new EventEmitter();
+    let closed = 0;
+    udp.connect = (_port, _ip, callback) =>
+      callback(Object.assign(new Error(), { code }));
+    udp.address = () => ({ address: ip === V6 ? "fd00::7" : "10.7.0.2" });
+    udp.close = () => closed++;
+    const result = windowsPath(
+      ip,
+      undefined,
+      () => udp,
+      () => ({ Ethernet: addresses }),
+    );
+    if (ip === V6 && code === "ENETUNREACH") assert.equal(await result, null);
+    else await assert.rejects(result, /NO_ROUTE/);
+    assert.equal(closed, 1);
+  }
+});
+
 test("Windows: only a missing IPv6 route can be skipped, failed or cancelled sockets close", async () => {
   for (const code of ["ENETUNREACH", "EACCES", "abort"]) {
     const controller = new AbortController();

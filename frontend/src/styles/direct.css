@@ -1,0 +1,235 @@
+html,
+body {
+  background: #0b0911;
+  color-scheme: dark;
+}
+.together [hidden] {
+  display: none !important;
+}
+.together.home--entry {
+  padding: 24px 0;
+}
+.together.home--entry .hero {
+  min-height: 240px;
+  gap: 46px;
+}
+.together.home--entry .hero h1 {
+  font-size: clamp(34px, 3.55vw, 48px);
+}
+.together.home--entry .watch-stage {
+  min-height: 245px;
+  aspect-ratio: auto;
+  padding: 20px;
+  gap: 16px;
+}
+.together.home--entry .room-workspace {
+  margin-top: 24px;
+  padding: 22px;
+}
+.together .room-workspace p:not(.eyebrow),
+.together .recover,
+.together #position {
+  color: #bfb5cf;
+  font-size: 14px;
+  line-height: 1.55;
+  margin: 0;
+}
+.together.home--entry .room-workspace > p {
+  margin-top: 18px;
+}
+.together .recover {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  cursor: pointer;
+}
+.together input {
+  accent-color: #ff8b67;
+}
+.together .room-workspace p[role="alert"] {
+  color: #ffaaa8;
+}
+.together .room-workspace__actions,
+.direct-buttons,
+.direct-people h3 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.together .room-card {
+  padding: 20px;
+  min-width: 0;
+  display: grid;
+  align-content: start;
+}
+.together .room-card h3 {
+  margin: 0;
+  font-size: 17px;
+}
+.direct-empty {
+  border-radius: 12px;
+  min-height: clamp(280px, 36vw, 510px);
+  background: #08070d;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 16px;
+  text-align: center;
+  padding: 24px;
+}
+.direct-empty > svg,
+.direct-people h3 > svg {
+  color: #bd99ff;
+}
+.direct-empty p {
+  max-width: 45ch;
+}
+.direct-empty h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.together code {
+  color: #dfceff;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 10px;
+  border-radius: 8px;
+  background: #251c35;
+  user-select: all;
+  line-height: 1.5;
+}
+.direct-people {
+  overflow-wrap: anywhere;
+}
+.direct-people summary {
+  cursor: pointer;
+  color: #c6a9ff;
+  font-size: 14px;
+}
+.direct-people details[open] > * {
+  margin-top: 10px !important;
+}
+#qrCode {
+  width: 100%;
+  max-width: 320px;
+  image-rendering: pixelated;
+}
+#comparison {
+  font-size: 30px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.1em;
+  color: #ffbe80;
+}
+#movie,
+#controls {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+#movie :empty:is(p, div) {
+  display: none;
+}
+#movie video,
+#movie canvas {
+  display: block;
+  width: 100%;
+  max-height: max(165px, calc(100vh - 395px));
+  object-fit: contain;
+  background: #050409;
+  border-radius: 10px;
+}
+#movie video:not([src]) {
+  aspect-ratio: 16/9;
+}
+#movie:fullscreen {
+  background: #060509;
+  align-content: center;
+  align-items: center;
+  padding: 16px;
+}
+#movie:fullscreen video,
+#movie:fullscreen canvas {
+  max-height: calc(100vh - 180px);
+}
+#seek {
+  width: 100%;
+  cursor: pointer;
+}
+@media (max-width: 1020px) {
+  .together.home--entry .watch-stage {
+    display: none;
+  }
+  .together.home--entry .hero {
+    grid-template-columns: 1fr;
+    min-height: auto;
+  }
+  .together .hero__content {
+    max-width: 750px;
+  }
+  .together .room-actions {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 830px) {
+  .together .room-workspace--active .room-dashboard {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.app-header .app-nav .button {
+  border: 1px solid #3e3154;
+  background: #211b2e;
+  color: #efe9fa;
+}
+.app-header .app-nav .button:hover {
+  background: #332449;
+}
+.together .room-workspace--active .room-workspace__heading {
+  min-height: 60px;
+  padding-bottom: 12px;
+}
+.together .room-workspace--active h1 {
+  margin: 0;
+}
+.together .room-workspace--active .room-dashboard {
+  margin-top: 16px;
+}
+.together #movie:not(:fullscreen) {
+  gap: 9px;
+}
+.together .room-connection {
+  white-space: nowrap;
+}
+.together .direct-people .direct-buttons {
+  gap: 6px;
+}
+.together .direct-people .button {
+  padding-inline: 10px;
+  font-size: 14px;
+}
+.together #qr {
+  padding-inline: 10px;
+}
+@media (max-height: 720px) {
+  .together.home--entry {
+    padding-top: 12px;
+  }
+  .together.home--entry .service-status,
+  .together.home--entry .hero__lead {
+    display: none;
+  }
+  .together.home--entry .hero,
+  .together.home--entry .watch-stage {
+    min-height: 145px;
+  }
+  .together.home--entry .watch-stage__icon {
+    display: none;
+  }
+  .together.home--entry .room-workspace {
+    margin-top: 14px;
+    padding: 14px;
+  }
+}

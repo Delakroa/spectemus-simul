@@ -139,7 +139,7 @@ export function openWire(
         throw Error("DENIED");
       }
     });
-    void window.loadFile(page).catch(() => finish("DENIED"));
+    void window.loadURL(url).catch(() => finish("DENIED"));
   } catch {
     finish("DENIED");
     throw Error("DENIED");

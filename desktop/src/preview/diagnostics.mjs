@@ -78,7 +78,7 @@ export function previewDiagnostics() {
     report() {
       return JSON.stringify(
         {
-          build: "SPS-764",
+          build: "SPS-765",
           protocol: 3,
           platform: process.platform,
           arch: process.arch,

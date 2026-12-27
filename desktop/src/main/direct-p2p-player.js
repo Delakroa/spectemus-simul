@@ -246,12 +246,15 @@ function createDirectPlayer(api, el) {
   el("volume").oninput = () => {
     video.volume = Number(el("volume").value);
   };
-  window.addEventListener("pagehide", () => {
+  function dispose() {
+    window.removeEventListener("pagehide", dispose);
     frozen = undefined;
     clear();
     hideStill();
-  });
+  }
+  window.addEventListener("pagehide", dispose);
   return {
+    dispose,
     authorize(id, recovering = false) {
       if (recovering) {
         if (!run) return;

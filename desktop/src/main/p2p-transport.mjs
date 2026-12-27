@@ -37,6 +37,7 @@ export function startProbe({
   onState,
   loadRoom = loadNostr,
   PeerConnection = globalThis.RTCPeerConnection,
+  waitForInvite = false,
 }) {
   const peers = new Set();
   const pendingChannels = new WeakMap();
@@ -257,7 +258,10 @@ export function startProbe({
       roomId === password
     )
       return stop("DENIED");
-    search = setTimeout(() => stop("NO_PATH"), MAX_SEARCH_MS);
+    search = setTimeout(
+      () => stop("NO_PATH"),
+      role === "host" && waitForInvite ? 600_000 : MAX_SEARCH_MS,
+    );
     if (!(await checkAccess())) return;
     const { joinRoom, setRelayConnectivity } = await loadRoom();
     if (closed || !(await checkAccess())) return;

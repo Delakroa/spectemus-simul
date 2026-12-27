@@ -37,6 +37,8 @@
 - [SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md](SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md) —
   отдельное окно гостя, подтверждение отпечатка и восстановление сессии
   без повторного использования ссылки; без host startup и media.
+- [SPS-765_P2P_MAIN_ROOM.md](SPS-765_P2P_MAIN_ROOM.md) —
+  общий экран приложения для прямого просмотра: как подключиться и проверить показ.
 - [SPS-764_P2P_PREVIEW_BUILDS.md](SPS-764_P2P_PREVIEW_BUILDS.md) —
   отдельные тестовые сборки прямого просмотра для Mac и Windows.
 - [SPS-763_P2P_DISPLAYED_POSITION.md](SPS-763_P2P_DISPLAYED_POSITION.md) —

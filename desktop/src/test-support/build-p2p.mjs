@@ -35,5 +35,23 @@ export async function buildWire({
   await copyFile(join(main, "p2p-wire.html"), page);
   return page;
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
   await buildWire();
+  await build({
+    entryPoints: [join(main, "../../../frontend/src/direct.tsx")],
+    bundle: true,
+    format: "iife",
+    platform: "browser",
+    jsx: "automatic",
+    minify: true,
+    define: { "process.env.NODE_ENV": '"production"' },
+    outfile: join(main, "../../dist/room.js"),
+  });
+  await copyFile(
+    join(main, "together.html"),
+    join(main, "../../dist/room.html"),
+  );
+}

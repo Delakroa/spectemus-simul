@@ -71,7 +71,11 @@ export async function windowsPath(
       timer = setTimeout(abort, 1400);
       signal?.addEventListener("abort", abort, { once: true });
       udp.once("error", reject);
-      udp.connect(3478, address, resolve);
+      // dgram can report a failed route through the connect callback instead
+      // of emitting "error". Never treat that callback as a successful bind.
+      udp.connect(3478, address, (error) =>
+        error ? reject(error) : resolve(),
+      );
     });
     const source = canonicalAddress(udp.address().address);
     if (!source || isIP(source) !== family) throw Error("NO_ROUTE");
