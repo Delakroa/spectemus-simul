@@ -83,6 +83,23 @@ function createDirectPlayer(api, el) {
     status = el("movieState");
   const mime = 'video/webm; codecs="vp8,opus"';
   let run, frozen;
+  // Playback settings stay on this device. The demo never inherits movie volume.
+  const movieAudio = {
+    muted: !api.isMonitor,
+    volume: Number(el("volume").value),
+  };
+  function audioLabel() {
+    const volume = el("volume");
+    const level = Math.round(video.volume * 100) + "%";
+    volume.setAttribute?.("aria-valuetext", level);
+    volume.title = level;
+    el("sound").textContent =
+      (video.muted ? "Включить " : "Выключить ") + (run?.demo ? "тон" : "звук");
+    if (run?.demo === false) {
+      movieAudio.muted = video.muted;
+      movieAudio.volume = video.volume;
+    }
+  }
   function hideStill() {
     const still = el("still");
     still.hidden = true;
@@ -189,7 +206,10 @@ function createDirectPlayer(api, el) {
       });
     }
   }
-  api.onPart(async (id, seq, bytes) => {
+  api.onPart(async (id, seq, bytes, demo) => {
+    // END confirms delivery, not presentation. Leave the guest buffer alone
+    // until the host actually starts the next movie.
+    if (run?.end && run.nextId === id && id) authorize(id, false, true);
     const r = run;
     if (!r || r.id !== id) return;
     if (
@@ -201,6 +221,13 @@ function createDirectPlayer(api, el) {
       return fail(r);
     r.busy = true;
     try {
+      if (seq === 0 && typeof demo === "boolean") {
+        r.demo = demo;
+        video.muted = demo || movieAudio.muted;
+        video.volume = demo ? 0.1 : movieAudio.volume;
+        el("volume").value = String(video.volume);
+        audioLabel();
+      }
       if (!r.source) await start(r);
       if (run !== r) return;
       if (bytes.length) {
@@ -236,8 +263,10 @@ function createDirectPlayer(api, el) {
   });
   el("sound").onclick = () => {
     video.muted = run?.blocked ? false : !video.muted;
+    if (!video.muted && Number(el("volume").value) === 0)
+      el("volume").value = "0.1";
     video.volume = Number(el("volume").value);
-    el("sound").textContent = video.muted ? "Включить звук" : "Выключить звук";
+    audioLabel();
     if (run) {
       run.blocked = false;
       update(run);
@@ -245,6 +274,7 @@ function createDirectPlayer(api, el) {
   };
   el("volume").oninput = () => {
     video.volume = Number(el("volume").value);
+    audioLabel();
   };
   function dispose() {
     window.removeEventListener("pagehide", dispose);
@@ -253,78 +283,82 @@ function createDirectPlayer(api, el) {
     hideStill();
   }
   window.addEventListener("pagehide", dispose);
-  return {
-    dispose,
-    authorize(id, recovering = false) {
-      if (recovering) {
-        if (!run) return;
-        const still = el("still");
-        frozen = { muted: video.muted };
-        if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
-          still.width = Math.min(video.videoWidth, 1280);
-          still.height = Math.min(video.videoHeight, 720);
-          try {
-            still
-              .getContext("2d")
-              .drawImage(video, 0, 0, still.width, still.height);
-            still.hidden = false;
-          } catch {
-            still.hidden = true;
-          }
+  function authorize(id, recovering = false, firstPart = false) {
+    if (id && run?.end && !recovering && !firstPart) {
+      run.nextId = id;
+      return;
+    }
+    if (recovering) {
+      if (!run) return;
+      const still = el("still");
+      frozen = { muted: video.muted };
+      if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+        still.width = Math.min(video.videoWidth, 1280);
+        still.height = Math.min(video.videoHeight, 720);
+        try {
+          still
+            .getContext("2d")
+            .drawImage(video, 0, 0, still.width, still.height);
+          still.hidden = false;
+        } catch {
+          still.hidden = true;
         }
-        video.hidden = true;
-        el("sound").disabled = el("volume").disabled = true;
-        clear();
-        status.textContent = "Показ приостановлен на время восстановления";
-        return;
       }
-      if (id === run?.id && !frozen) return;
-      const saved = frozen;
-      frozen = undefined;
+      video.hidden = true;
+      el("sound").disabled = el("volume").disabled = true;
       clear();
-      el("movie").hidden = !id;
-      if (!id || !saved) hideStill();
-      if (!id) return;
-      if (saved) {
-        video.muted = saved.muted;
-        el("sound").textContent = video.muted
-          ? "Включить звук"
-          : "Выключить звук";
-        el("sound").disabled = el("volume").disabled = false;
-      }
-      const r = (run = {
-        id,
-        seq: 0,
-        events: new AbortController(),
-        policy: createDirectBuffer(),
-        displayed: createDisplayedParts(),
-        count: 0,
-        request: 0,
-      });
-      const options = { signal: r.events.signal };
-      for (const event of ["timeupdate", "waiting", "resize"])
-        video.addEventListener(event, () => update(r), options);
-      video.addEventListener("error", () => fail(r), options);
-      video.addEventListener(
-        "playing",
-        () => {
-          if (r.playing) {
-            hideStill();
-            status.textContent = "Прямой показ";
-          }
-        },
-        options,
-      );
-      video.addEventListener(
-        "ended",
-        () => {
-          status.textContent = "Просмотр завершён";
-          el("reserve").textContent = "";
-        },
-        options,
-      );
-      r.history = createPlaybackWindow();
-      status.textContent = "Ждём запуска видео у хоста";
-    },
-  };
+      status.textContent = "Показ приостановлен на время восстановления";
+      return;
+    }
+    if (id === run?.id && !frozen) return;
+    const saved = frozen ?? (firstPart ? { muted: video.muted } : undefined);
+    frozen = undefined;
+    clear();
+    el("movie").hidden = !id;
+    if (!id || !saved) hideStill();
+    if (!id) return;
+    if (saved) {
+      video.muted = saved.muted;
+      el("sound").textContent = video.muted
+        ? "Включить звук"
+        : "Выключить звук";
+      el("sound").disabled = el("volume").disabled = false;
+    }
+    const r = (run = {
+      id,
+      seq: 0,
+      events: new AbortController(),
+      policy: createDirectBuffer(),
+      displayed: createDisplayedParts(),
+      count: 0,
+      request: 0,
+    });
+    const options = { signal: r.events.signal };
+    for (const event of ["timeupdate", "waiting", "resize"])
+      video.addEventListener(event, () => update(r), options);
+    video.addEventListener("error", () => fail(r), options);
+    video.addEventListener(
+      "playing",
+      () => {
+        if (r.playing) {
+          hideStill();
+          status.textContent = "Прямой показ";
+        }
+      },
+      options,
+    );
+    video.addEventListener(
+      "ended",
+      () => {
+        status.textContent = r.nextId
+          ? "Просмотр завершён · Ждём следующее видео"
+          : "Просмотр завершён";
+        el("reserve").textContent = "";
+      },
+      options,
+    );
+    r.history = createPlaybackWindow();
+    status.textContent = "Ждём запуска видео у хоста";
+  }
+  return { dispose, authorize };
 }

@@ -9,7 +9,7 @@ import { createVideoGate, createVideoBudget } from "./p2p-video-gate.mjs";
 import { MAX_PAYLOAD, WINDOW_BYTES } from "./p2p-video-packet.mjs";
 const fresh = () => randomBytes(64).toString("hex");
 
-async function setup(t, auto = true) {
+async function setup(t, auto = true, together = false) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   const wires = { host: [], guest: [] },
     states = [];
@@ -34,12 +34,13 @@ async function setup(t, auto = true) {
   };
   const publish = (state) => states.push(state);
   const host = createHostEntry({
+    together,
     publish,
     connect,
     loadIdentity: createDirectHostIdentity,
     writeClipboard: (text) => (link = text),
   });
-  const guest = createGuestEntry({ publish, connect, deliver() {} });
+  const guest = createGuestEntry({ together, publish, connect, deliver() {} });
   t.after(() => {
     host.dispose();
     guest.dispose();
@@ -292,4 +293,43 @@ test("no path: retries back off and stop without a fresh lease", async (t) => {
   b.advance(10000);
   assert.equal(b.wires.host.length, 9);
   assert.equal(b.host.snapshot().connection.phase, "DENIED");
+});
+
+test("continuous room outlives invite, movie and idle limits; next movie needs a fresh grant only", async (t) => {
+  const b = await setup(t, true, true);
+  b.admit(true);
+  const [h, g] = b.pair();
+  const id = b.host.snapshot().connection.mediaId;
+  const guestId = b.guest.snapshot().connection.mediaId;
+  b.advance(2 * 3600000);
+  assert(h.permit() && g.permit());
+  await b.send();
+  const pending = b.host.sendPart(id, 1, new Uint8Array());
+  assert(g.receive(h.frames.shift()));
+  assert(b.guest.appended(guestId, 1, 1));
+  assert(h.receive(g.frames.shift()));
+  assert(await pending);
+  assert.notEqual(b.host.snapshot().connection.mediaId, id);
+  assert.notEqual(b.guest.snapshot().connection.mediaId, guestId);
+  assert(!b.host.sendPart(id, 0, Uint8Array.of(42)));
+  assert(!b.guest.appended(guestId, 1, 1));
+  b.advance(67000);
+  await b.send();
+  assert.equal(b.wires.host.length, 1);
+  assert.equal(b.wires.guest.length, 1);
+});
+
+test("continuous room recovers while idle but never waits forever for a lost peer", async (t) => {
+  const b = await setup(t, true, true);
+  b.admit(true);
+  b.drop();
+  b.advance(750);
+  b.admit();
+  b.advance(3601000);
+  b.drop();
+  b.advance(1500);
+  assert.equal(b.host.snapshot().connection.phase, "RECOVERING");
+  b.advance(58500);
+  for (const side of [b.host, b.guest])
+    assert.equal(side.snapshot().connection.phase, "RECOVERY_TIMEOUT");
 });

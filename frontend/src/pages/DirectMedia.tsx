@@ -66,6 +66,29 @@ export function DirectMedia({ room }: { room: RoomState }) {
           <p id="fileState" role="status" />
           <div id="localPreview" />
           <canvas id="previewVideo" width="640" height="360" hidden />
+          <div id="monitor" hidden>
+            <video id="monitorVideo" muted playsInline disablePictureInPicture />
+            <canvas id="monitorStill" hidden />
+            <p id="monitorState" role="status" />
+            <p id="monitorReserve" hidden />
+            <div className="direct-buttons">
+              <button className="button" id="monitorSound">
+                Включить звук
+              </button>
+              <input
+                id="monitorVolume"
+                type="range"
+                min="0"
+                max="1"
+                defaultValue="0.7"
+                step="0.01"
+                aria-label="Громкость хоста"
+              />
+              <button className="button" onClick={expand} aria-label="Полный экран">
+                <Maximize size={16} />
+              </button>
+            </div>
+          </div>
           <div id="controls" hidden>
             <label htmlFor="seek" id="position">
               Позиция в видео
@@ -99,7 +122,7 @@ export function DirectMedia({ room }: { room: RoomState }) {
               min="0"
               max="1"
               defaultValue="0.4"
-              step="0.05"
+              step="0.01"
             />
             <button className="button" onClick={expand} aria-label="Полный экран">
               <Maximize size={16} />

@@ -1,4 +1,5 @@
-import { BrowserWindow, clipboard } from "electron";
+import { diagnosticJournal } from "./p2p-journal.mjs";
+import { app, BrowserWindow, clipboard } from "electron";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createTogetherSession } from "./together-session.mjs";
@@ -10,7 +11,7 @@ export function openTogetherWindow({
   writeClipboard = (value) => clipboard.writeText(value),
   onLan,
   connect = openWire,
-  stats = previewDiagnostics(),
+  stats = previewDiagnostics(diagnosticJournal(app.getPath("userData"))),
 }) {
   const page = new URL("../../dist/room.html", import.meta.url).href;
   const window = new BrowserWindow({

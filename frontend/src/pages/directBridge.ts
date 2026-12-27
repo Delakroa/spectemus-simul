@@ -14,7 +14,7 @@ export interface Qr {
   size: number;
   pixels: number[];
 }
-type PartListener = (id: string, seq: number, bytes: Uint8Array) => void;
+type PartListener = (id: string, seq: number, bytes: Uint8Array, demo?: boolean) => void;
 interface RoomBridge {
   canLan: boolean;
   onState: (listener: (state: RoomState) => void) => () => void;

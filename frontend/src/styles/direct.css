@@ -233,3 +233,22 @@ body {
     padding: 14px;
   }
 }
+/* The canvas supplies the encoder only; both people watch the encoded stream. */
+#movie #previewVideo,
+#localPreview:not(:empty):has(video:not([hidden])) ~ #monitor {
+  display: none;
+}
+#monitor {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+#movie:has(#monitor:not([hidden])):not(:fullscreen) #monitor video {
+  max-height: max(150px, calc(100vh - 475px));
+}
+#movie:fullscreen #monitor video {
+  max-height: calc(100vh - 295px);
+}
+#movie #monitor:has(~ #controls:not([hidden])) #monitorState {
+  display: none;
+}

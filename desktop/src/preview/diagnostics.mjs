@@ -1,4 +1,4 @@
-import { ACK, readPacket } from "../main/p2p-video-packet.mjs";
+import { END, ACK, readPacket } from "../main/p2p-video-packet.mjs";
 
 const reasons = new Set([
   "ROUTE_CHANGED",
@@ -14,31 +14,84 @@ const reasons = new Set([
   "PEER_LEFT",
   "LINK_LOST",
   "CLOSED",
+  "TIMEOUT",
+  "RECOVERY_TIMEOUT",
+  "DECLINED",
 ]);
 
 // Never serialize the room, IPC arguments, WebRTC stats, or a raw error.
-export function previewDiagnostics() {
+export function previewDiagnostics(write = () => {}) {
   let role = "none",
     generation = 0,
     attempts = 0,
     delivered = 0,
     displayed = 0,
     stage = "START",
-    lastStop = "NONE";
+    lastStop = "NONE",
+    movies = 0,
+    lastSample = 0;
+  function summary() {
+    return {
+      build: "SPS-766",
+      protocol: 4,
+      platform: process.platform,
+      arch: process.arch,
+      role,
+      stage,
+      attempts,
+      lastStop,
+      acknowledgements: delivered,
+      displayedPrefix: displayed,
+      completedTransfers: movies,
+    };
+  }
+  function log() {
+    lastSample = Date.now();
+    try {
+      write({ at: new Date(lastSample).toISOString(), ...summary() });
+    } catch {
+      /* Diagnostics cannot block playback or cleanup. */
+    }
+  }
   return {
+    observe({ connection: { phase } }) {
+      if (reasons.has(phase)) {
+        if (stage === "STOPPED" && lastStop === phase) return;
+        ++generation;
+        stage = "STOPPED";
+        lastStop = phase;
+        log();
+      } else if (
+        ["RECOVERING", "WAITING", "PENDING", "RECEIPT"].includes(phase) &&
+        stage !== phase
+      ) {
+        stage = phase;
+        log();
+      }
+    },
+    leave() {
+      if (stage === "STOPPED") return;
+      ++generation;
+      stage = "STOPPED";
+      lastStop = "LOCAL_LEAVE";
+      log();
+    },
     select(next) {
       if (next !== "host" && next !== "guest") throw Error("BAD_ROLE");
       role = next;
       generation++;
       stage = "READY";
       lastStop = "NONE";
-      attempts = delivered = displayed = 0;
+      movies = attempts = delivered = displayed = 0;
+      log();
     },
     connect(open, options) {
       attempts++;
       const current = ++generation;
       stage = "SEARCHING";
       delivered = displayed = 0;
+      let endSeq;
+      log();
       const wire = open({
         ...options,
         onClose(reason) {
@@ -46,52 +99,49 @@ export function previewDiagnostics() {
             generation++;
             lastStop = reasons.has(reason) ? reason : "UNKNOWN";
             stage = "STOPPED";
+            log();
           }
           options.onClose(reason);
         },
         receive(bytes) {
           const accepted = options.receive(bytes);
-          if (accepted && current === generation && role === "host")
-            record(bytes);
+          if (accepted && current === generation) record(bytes);
           return accepted;
         },
       });
       function record(bytes) {
-        const part = readPacket(bytes);
-        if (part?.kind !== ACK) return;
+        const part = readPacket(bytes, 4);
+        if (!part) return;
+        if (part.kind === END) endSeq = part.seq;
+        if (part.kind !== ACK) return;
+        const first = stage !== "TRANSFER";
         stage = "TRANSFER";
         delivered++;
         displayed = part.displayed;
+        if (endSeq === part.seq) {
+          endSeq = undefined;
+          movies++;
+          stage = "DELIVERED";
+          log();
+        } else if (first || Date.now() - lastSample >= 10000) log();
       }
       return {
         ...wire,
         enableMedia() {
           wire.enableMedia();
-          if (current === generation) stage = "ADMITTED";
+          if (current === generation) {
+            stage = "ADMITTED";
+            log();
+          }
         },
         post(bytes) {
           wire.post(bytes);
-          if (current === generation && role === "guest") record(bytes);
+          if (current === generation) record(bytes);
         },
       };
     },
     report() {
-      return JSON.stringify(
-        {
-          build: "SPS-765",
-          protocol: 3,
-          platform: process.platform,
-          arch: process.arch,
-          role,
-          stage,
-          attempts,
-          lastStop,
-          acknowledgements: delivered,
-          displayedPrefix: displayed,
-        },
-        null,
-        2,
-      );
+      return JSON.stringify(summary(), null, 2);
     },
   };
 }

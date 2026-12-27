@@ -16,6 +16,9 @@ import { openWire } from "../main/p2p-wire.mjs";
 import { createDirectHostIdentity } from "../main/direct-invite.mjs";
 import { createProbeAccess } from "../main/p2p-access.mjs";
 const dir = mkdtempSync(join(tmpdir(), "spectemus-p2p-admission-"));
+// Decode and measure audio normally, but never play test tones on real speakers.
+app.commandLine.appendSwitch("mute-audio");
+app.on("web-contents-created", (_e, contents) => contents.setAudioMuted(true));
 app.setPath("userData", dir);
 app.on("window-all-closed", () => {});
 let stage = "start",

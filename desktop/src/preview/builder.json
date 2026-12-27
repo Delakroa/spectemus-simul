@@ -1,11 +1,11 @@
 {
   "appId": "io.github.delakroa.spectemusp2ppreview",
   "productName": "Spectemus P2P Preview",
-  "artifactName": "Spectemus-P2P-Preview-SPS765-${os}-${arch}.${ext}",
+  "artifactName": "Spectemus-P2P-Preview-SPS766-${os}-${arch}.${ext}",
   "extraMetadata": {
     "name": "spectemus-p2p-preview",
     "productName": "Spectemus P2P Preview",
-    "version": "0.8.0-preview.765",
+    "version": "0.8.0-preview.766",
     "description": "Проверка прямого просмотра на двух компьютерах.",
     "main": "src/preview/start.mjs"
   },

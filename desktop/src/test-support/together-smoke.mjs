@@ -13,6 +13,9 @@ import { openWire } from "../main/p2p-wire.mjs";
 import { createDirectHostIdentity } from "../main/direct-invite.mjs";
 import { createProbeAccess } from "../main/p2p-access.mjs";
 const dir = mkdtempSync(join(tmpdir(), "spectemus-p2p-ui-"));
+// Decode and measure audio normally, but never play test tones on real speakers.
+app.commandLine.appendSwitch("mute-audio");
+app.on("web-contents-created", (_e, contents) => contents.setAudioMuted(true));
 app.setPath("userData", dir);
 app.on("window-all-closed", () => {});
 let net, host, guest, link;
@@ -78,6 +81,8 @@ async function smoke() {
   });
   guest = openTogetherWindow(options);
   await Promise.all([host.ready, guest.ready]);
+  for (const w of [host, guest]) assert(w.window.webContents.isAudioMuted());
+  console.log("Bench audio muted on both windows");
   await visible(host, "create");
   await capture(host, "home");
   await click(host, "create");
@@ -106,6 +111,62 @@ async function smoke() {
   await click(host, "allow");
   await visible(host, "broadcast");
   await capture(host, "ready");
+  const repeat = process.argv.includes("--repeat");
+  if (repeat) {
+    assert(file);
+    await click(host, "broadcast");
+    await until(
+      guest,
+      "document.querySelector('video').currentTime>1",
+      "first playback",
+    );
+    for (const [w, media, button, slider] of [
+      [host, "monitorVideo", "monitorSound", "monitorVolume"],
+      [guest, "video", "sound", "volume"],
+    ]) {
+      assert(w.window.webContents.isAudioMuted());
+      await until(w, item(media) + ".currentTime>0", "demo playing");
+      assert(
+        await run(
+          w,
+          item(media) + ".muted && " + item(media) + ".volume===0.1",
+        ),
+      );
+      await click(w, button);
+      assert(await run(w, item(media) + ".muted===false"));
+      await run(
+        w,
+        item(slider) +
+          ".value='0.15';" +
+          item(slider) +
+          ".dispatchEvent(new Event('input'))",
+      );
+      assert(await run(w, item(media) + ".volume===0.15"));
+      await click(w, button);
+      assert(await run(w, item(media) + ".muted"));
+    }
+    console.log("Both test tones start muted, volume and mute verified.");
+    await visible(host, "choose");
+    await until(
+      guest,
+      "document.querySelector('video').ended && document.querySelector('video').currentTime>11",
+      "full first movie",
+    );
+    for (const side of [host, guest])
+      assert.equal(JSON.parse(side.stats.report()).completedTransfers, 1);
+    await until(
+      host,
+      "document.querySelector('#monitorVideo').ended && document.querySelector('#monitorVideo').currentTime>11",
+      "full first monitor",
+    );
+    console.log("First clip played to the end; picker restored.");
+    if (process.argv.includes("--idle")) {
+      await wait(67000);
+      console.log("67 seconds idle");
+    }
+    assert.equal(JSON.parse(host.stats.report()).attempts, 1);
+    await visible(host, "choose");
+  }
   if (file) {
     for (const w of [host, guest])
       await run(w, "window.el=id=>document.getElementById(id);void 0");
@@ -140,9 +201,38 @@ async function smoke() {
   } else await click(host, "broadcast");
   await until(
     guest,
-    "(()=>{const v=document.querySelector('video');return v.currentTime>2 && v.getVideoPlaybackQuality().totalVideoFrames>10 && v.webkitAudioDecodedByteCount>0})()",
+    "(()=>{const v=document.querySelector('video');return !v.ended && v.currentTime>2 && v.getVideoPlaybackQuality().totalVideoFrames>10 && v.webkitAudioDecodedByteCount>0})()",
     "decoded movie",
   );
+  if (file) {
+    const sample = async () => {
+      const [local, remote] = await Promise.all([
+        run(
+          host,
+          "(document.querySelector('#monitorVideo')??document.querySelector('#localPreview video')).currentTime",
+        ),
+        run(guest, "document.querySelector('#video').currentTime"),
+      ]);
+      return Math.round((local - remote) * 1000);
+    };
+    const differences = [];
+    for (let i = 0; i < 8; i++) {
+      differences.push(await sample());
+      await wait(400);
+    }
+    console.log("Host minus guest, ms:", JSON.stringify(differences));
+    assert(Math.max(...differences.map(Math.abs)) < 350);
+    assert(
+      await run(
+        host,
+        "document.querySelector('#monitorVideo').webkitAudioDecodedByteCount>0 && !document.querySelector('#monitorVideo').muted",
+      ),
+    );
+    assert(
+      host.window.webContents.isAudioMuted() &&
+        guest.window.webContents.isAudioMuted(),
+    );
+  }
   await capture(guest, "watch");
   await capture(host, "host");
   assert(
@@ -152,9 +242,37 @@ async function smoke() {
     ),
   );
   console.log("Guest: frames and audio decoded, button test");
+  if (repeat) {
+    assert(await run(host, item("monitorVideo") + ".volume===0.7"));
+    assert(
+      await run(
+        guest,
+        item("video") + ".volume===0.4 && " + item("video") + ".muted",
+      ),
+    );
+  }
   await click(guest, "sound");
   assert(await run(guest, item("video") + ".muted===false"));
+
   await click(guest, "sound");
+  if (repeat) {
+    await visible(host, "choose");
+    await until(
+      guest,
+      "document.querySelector('video').ended && document.querySelector('video').currentTime>17",
+      "full second movie",
+    );
+    assert.equal(JSON.parse(host.stats.report()).attempts, 1);
+    assert.equal(JSON.parse(guest.stats.report()).attempts, 1);
+    for (const side of [host, guest])
+      assert.equal(JSON.parse(side.stats.report()).completedTransfers, 2);
+    await until(
+      host,
+      "document.querySelector('#monitorVideo').ended && document.querySelector('#monitorVideo').currentTime>17",
+      "full second monitor",
+    );
+    console.log("Second clip played to the end. One admission and two movies.");
+  }
   await click(host, "leave");
   await visible(host, "create");
   await click(guest, "leave");

@@ -82,7 +82,7 @@ export async function verify(win, stats) {
   console.log(
     "Preview: one window, invite, automatic wait, QR, guest verification, leave",
   );
-  writeFileSync(join(app.getPath("userData"), "preview-check.ok"), "SPS-765", {
+  writeFileSync(join(app.getPath("userData"), "preview-check.ok"), "SPS-766", {
     flag: "wx",
   });
 }

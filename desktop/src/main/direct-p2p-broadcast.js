@@ -32,6 +32,46 @@ function createDirectCheckpoints(initial) {
   };
 }
 
+// Display the same encoded timeline instead of the host's raw, ahead-of-buffer
+// source. Feed each fragment only once the guest has acknowledged appending it.
+function createHostMonitor(el, api) {
+  if (!el("monitor")) return;
+  const keys = {
+    movie: "monitor",
+    video: "monitorVideo",
+    still: "monitorStill",
+    movieState: "monitorState",
+    reserve: "monitorReserve",
+    sound: "monitorSound",
+    volume: "monitorVolume",
+  };
+  let append;
+  const player = createDirectPlayer(
+    {
+      isMonitor: true,
+      onPart(fn) {
+        append = fn;
+      },
+      appended: () => true,
+      failVideo: api.failVideo,
+    },
+    (key) => el(keys[key]),
+  );
+  return {
+    append: (...args) => append(...args),
+    start(id) {
+      player.authorize(id);
+    },
+    clear() {
+      player.authorize(undefined);
+    },
+    suspend() {
+      player.authorize(undefined, true);
+    },
+    dispose: player.dispose,
+  };
+}
+
 // Both sources share one bounded encoder, queue and grant. No device capture.
 function createDirectBroadcast(api, el) {
   const canvas = el("previewVideo"),
@@ -41,6 +81,7 @@ function createDirectBroadcast(api, el) {
     frameMs = 1000 / 15;
   let id, run, suspended;
   const local = createLocalClip(el, publish);
+  const monitor = createHostMonitor(el, api);
   function stopEncoder(r) {
     clearTimeout(r.startup);
     clearTimeout(r.timer);
@@ -108,8 +149,18 @@ function createDirectBroadcast(api, el) {
         slice.sentAt ??= performance.now();
         const bytes = new Uint8Array(await blob.arrayBuffer());
         if (run !== r) return;
-        const receipt = await api.sendPart(r.id, r.seq++, bytes);
+        const seq = r.seq++;
+        // END can rotate the grant in main before the IPC promise resolves.
+        if (monitor && !bytes.length) await monitor.append(r.id, seq, bytes);
+        if (run !== r) return;
+        const demo = seq === 0 && !r.clip && bytes.length > 0;
+        const receipt = monitor
+          ? await api.sendPart(r.id, seq, bytes, demo)
+          : await api.sendPart(r.id, seq, bytes);
         if (!receipt) throw Error();
+        if (run !== r) return;
+        if (monitor && bytes.length)
+          await monitor.append(r.id, seq, bytes, demo);
         if (run !== r) return;
         r.checkpoints?.acknowledge(
           receipt.displayed,
@@ -189,6 +240,7 @@ function createDirectBroadcast(api, el) {
     el("sources").hidden = true;
     canvas.hidden = false;
     status.textContent = "Подготовка показа…";
+    monitor?.start(id);
     if (clip) clip.fail = () => fail(r);
     else local.authorize(undefined);
     r.startup = setTimeout(() => fail(r), 5500);
@@ -207,7 +259,7 @@ function createDirectBroadcast(api, el) {
         if (!previous) {
           const source = r.audio.createMediaElementSource(clip.video);
           source.connect(dest);
-          source.connect(r.audio.destination);
+          if (!monitor) source.connect(r.audio.destination);
         }
         r.checkpoints = createDirectCheckpoints(clip.video.currentTime);
         if (!previous?.paused) await clip.video.play();
@@ -232,7 +284,7 @@ function createDirectBroadcast(api, el) {
         const tone = r.audio.createOscillator(),
           gain = r.audio.createGain();
         tone.frequency.value = 440;
-        gain.gain.value = 0.09;
+        gain.gain.value = monitor ? 0.025 : 0.09;
         tone.connect(gain).connect(dest);
         tone.start();
         draw(0);
@@ -297,9 +349,12 @@ function createDirectBroadcast(api, el) {
   return {
     dispose() {
       window.removeEventListener("pagehide", reset);
+      monitor?.dispose();
       reset();
     },
     authorize(grant, recovering = false) {
+      if (recovering) monitor?.suspend();
+      else if (!grant) monitor?.clear();
       if (recovering && run?.clip && !run.finished) {
         const old = run;
         suspended = old;
@@ -328,9 +383,12 @@ function createDirectBroadcast(api, el) {
         return;
       }
       if (id === grant && !suspended) return;
+      const finished = !!grant && run?.finished;
       reset();
       id = grant;
       local.authorize(grant);
+      if (finished)
+        status.textContent = "Показ завершён. Выберите следующее видео.";
       el("movie").hidden = !id;
     },
   };

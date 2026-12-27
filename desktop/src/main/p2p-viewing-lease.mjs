@@ -74,3 +74,69 @@ export function createViewingLease(
     },
   };
 }
+
+// A verified pair owns the room, not the current movie. Discovery and
+// reconnect remain time-bounded; the route monitor still runs while idle.
+export function createRoomLease(
+  expire,
+  host,
+  wall = Date.now,
+  monotonic = () => performance.now(),
+) {
+  let closed = false,
+    vpn = false,
+    phase = "entering",
+    timer,
+    until,
+    tick;
+  function bound(ms) {
+    clearTimeout(timer);
+    until = wall() + ms;
+    tick = monotonic() + ms;
+    timer = setTimeout(expired, ms);
+    timer.unref();
+  }
+  function expired() {
+    if (closed || phase === "joined") return;
+    close();
+    expire();
+  }
+  function active() {
+    return (
+      !closed && (phase === "joined" || (wall() < until && monotonic() < tick))
+    );
+  }
+  function close() {
+    closed = true;
+    clearTimeout(timer);
+  }
+  bound(host ? 600000 : 60000);
+  return {
+    hardDeadline: Number.MAX_SAFE_INTEGER,
+    active,
+    close,
+    progress: () => active() && phase === "joined",
+    admitted() {
+      if (!active()) return false;
+      clearTimeout(timer);
+      phase = "joined";
+      return true;
+    },
+    recovering() {
+      if (!active()) return false;
+      if (phase === "joined") {
+        phase = "recovering";
+        bound(60000);
+      }
+      return phase === "recovering";
+    },
+    get requireVpn() {
+      return vpn;
+    },
+    pinRoute(useVpn) {
+      if (vpn && !useVpn) return false;
+      vpn ||= useVpn;
+      return true;
+    },
+  };
+}

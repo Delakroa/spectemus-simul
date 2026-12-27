@@ -38,6 +38,7 @@ export function startProbe({
   loadRoom = loadNostr,
   PeerConnection = globalThis.RTCPeerConnection,
   waitForInvite = false,
+  continuous = false,
 }) {
   const peers = new Set();
   const pendingChannels = new WeakMap();
@@ -93,7 +94,9 @@ export function startProbe({
     }
     if (!lease) {
       lease = current;
-      expiry = setTimeout(() => stop("DENIED"), lease.deadline - Date.now());
+      // Continuous rooms are revoked by main, not a long (overflowing) JS timer.
+      if (lease.deadline !== Number.MAX_SAFE_INTEGER)
+        expiry = setTimeout(() => stop("DENIED"), lease.deadline - Date.now());
     }
     return true;
   };
@@ -300,7 +303,7 @@ export function startProbe({
         });
         const state = { channel: early };
         if (admission) state.admission = prepareAdmission(this, role, stop);
-        if (admission) state.video = prepareVideo(this, role, stop);
+        if (admission) state.video = prepareVideo(this, role, stop, continuous);
         pendingChannels.set(this, state);
         early.onmessage = ({ data }) => {
           if (
@@ -333,7 +336,11 @@ export function startProbe({
 
     room = joinRoom(
       {
-        appId: admission ? "spectemus-p2p-video-v3" : "spectemus-p2p-probe-v1",
+        appId: continuous
+          ? "spectemus-p2p-video-v4"
+          : admission
+            ? "spectemus-p2p-video-v3"
+            : "spectemus-p2p-probe-v1",
         identity: "none",
         maxUsers: 2,
         maxReceiveBytes: 65536,
