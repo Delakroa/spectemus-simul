@@ -20,6 +20,7 @@ export const probeMessages = Object.freeze({
   DIRECT: "Прямой обмен подтверждён. Файл не передаётся.",
   ROUTE_CHANGED: "Маршрут изменился. Передача остановлена.",
   NOT_DIRECT: "Прямой путь не подтверждён. Передача остановлена.",
+  NO_DIRECT_PATH: "Компьютеры нашли друг друга, но прямой канал не открылся.",
   NO_PATH: "Не удалось установить прямое соединение. Повторите проверку.",
   LINK_LOST: "Связь прервалась. Повторите проверку.",
   INVALID_RESPONSE: "Второй компьютер не подтвердил проверку.",
@@ -43,7 +44,8 @@ export function startProbe({
   const peers = new Set();
   const pendingChannels = new WeakMap();
   let room, pc, peerId, channel, path, lease, connectivity;
-  let live;
+  let live,
+    checkingPeer = false;
   let closed = false,
     search,
     expiry,
@@ -78,9 +80,13 @@ export function startProbe({
   const checkAccess = async (address) => {
     const current = await access.check(address);
     if (closed) return false;
+    const stun = current?.stun === undefined ? STUN : current.stun;
     const signals = current?.signals ?? (admission ? [] : SIGNAL);
     if (
       !current ||
+      (stun !== STUN &&
+        (typeof stun !== "string" ||
+          !/^stun:(?:[0-9.]{7,15}|\[[a-f0-9:]{2,39}\]):3478$/.test(stun))) ||
       !Array.isArray(signals) ||
       !signals.length ||
       signals.length > SIGNAL.length ||
@@ -91,6 +97,7 @@ export function startProbe({
       !current.addresses.length ||
       (lease &&
         (lease.deadline !== current.deadline ||
+          lease.stun !== stun ||
           JSON.stringify(lease.signals) !== JSON.stringify(signals) ||
           JSON.stringify(lease.addresses) !==
             JSON.stringify(current.addresses)))
@@ -99,7 +106,7 @@ export function startProbe({
       return false;
     }
     if (!lease) {
-      lease = { ...current, signals };
+      lease = { ...current, signals, stun };
       // Continuous rooms are revoked by main, not a long (overflowing) JS timer.
       if (lease.deadline !== Number.MAX_SAFE_INTEGER)
         expiry = setTimeout(() => stop("DENIED"), lease.deadline - Date.now());
@@ -268,7 +275,7 @@ export function startProbe({
     )
       return stop("DENIED");
     search = setTimeout(
-      () => stop("NO_PATH"),
+      () => stop(checkingPeer && !pc ? "NO_DIRECT_PATH" : "NO_PATH"),
       role === "host" && waitForInvite ? 600_000 : MAX_SEARCH_MS,
     );
     if (!(await checkAccess())) return;
@@ -291,13 +298,13 @@ export function startProbe({
           closed ||
           Date.now() >= lease.deadline ||
           servers?.length !== 1 ||
-          servers[0].urls !== STUN ||
-          !STUN.startsWith("stun:")
+          servers[0].urls !== lease.stun ||
+          !lease.stun.startsWith("stun:")
         ) {
           stop("NOT_DIRECT");
           throw Error("ICE_POLICY");
         }
-        super({ iceServers: [{ urls: STUN }] });
+        super({ iceServers: [{ urls: lease.stun }] });
         peers.add(this);
         // Negotiated streams are not announced to the other end. Install the
         // listener before SDP, not after the asynchronous peer-join callback.
@@ -333,6 +340,25 @@ export function startProbe({
           )
             stop("NOT_DIRECT");
         });
+        this.addEventListener("iceconnectionstatechange", () => {
+          if (
+            closed ||
+            pc ||
+            checkingPeer ||
+            this.iceConnectionState !== "checking"
+          )
+            return;
+          checkingPeer = true;
+          // The host can wait ten minutes for an invitation. Once a remote
+          // description arrived, time out the direct check like the guest.
+          if (role === "host" && waitForInvite) {
+            clearTimeout(search);
+            search = setTimeout(
+              () => stop(pc ? "NO_PATH" : "NO_DIRECT_PATH"),
+              MAX_SEARCH_MS,
+            );
+          }
+        });
         this.addEventListener("track", () => stop("NOT_DIRECT"));
         this.addEventListener("connectionstatechange", () => {
           if (this.connectionState === "closed") peers.delete(this);
@@ -352,7 +378,7 @@ export function startProbe({
         maxReceiveBytes: 65536,
         password,
         relayConfig: { urls: [...lease.signals], warnOnRelayFailure: false },
-        rtcConfig: { iceServers: [{ urls: STUN }] },
+        rtcConfig: { iceServers: [{ urls: lease.stun }] },
         turnConfig: [],
         rtcPolyfill: DirectPeer,
       },

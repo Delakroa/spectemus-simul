@@ -1,11 +1,13 @@
 import { END, ACK, readPacket } from "../main/p2p-video-packet.mjs";
 
-export const P2P_BUILD = "SPS-770";
+export const P2P_VERSION = "0.8.0-rc.1";
+export const P2P_BUILD = P2P_VERSION + " · SPS-771";
 const reasons = new Set([
   "ROUTE_CHANGED",
   "NOT_DIRECT",
   "DENIED",
   "NO_PATH",
+  "NO_DIRECT_PATH",
   "INVALID_RESPONSE",
   "NO_DTLS",
   "NO_CERTIFICATE",

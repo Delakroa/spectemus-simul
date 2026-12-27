@@ -134,6 +134,7 @@ function controller({
           "LINK_LOST",
           "ROUTE_CHANGED",
           "NO_PATH",
+          "NO_DIRECT_PATH",
           "NO_PEER_ROUTE",
           "NOT_DIRECT",
         ].includes(reason) ||

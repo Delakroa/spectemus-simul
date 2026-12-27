@@ -71,8 +71,8 @@ else {
   void start().catch(() => {
     if (!check)
       dialog.showErrorBox(
-        "Spectemus P2P Preview",
-        "Не удалось запустить тестовую сборку.",
+        "Spectemus Simul P2P RC",
+        "Не удалось открыть приложение.",
       );
     app.exit(1);
   });

@@ -135,6 +135,7 @@ export function openWire(
             "NOT_DIRECT",
             "DENIED",
             "NO_PATH",
+            "NO_DIRECT_PATH",
             "INVALID_RESPONSE",
             "NO_DTLS",
             "NO_CERTIFICATE",

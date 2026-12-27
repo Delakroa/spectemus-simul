@@ -6,13 +6,35 @@ on:
     paths:
       - ".github/workflows/p2p-preview.yml"
       - "desktop/src/preview/**"
-      - "desktop/src/test-support/p2p-package-smoke.mjs"
+      - "desktop/src/main/p2p-*"
+      - "desktop/src/main/direct-p2p-*"
+      - "desktop/src/main/together*"
+      - "desktop/src/test-support/p2p-*"
+      - "desktop/src/test-support/build-p2p.mjs"
+      - "desktop/src/test-support/together-smoke.mjs"
+      - "frontend/src/direct.tsx"
+      - "frontend/src/pages/Direct*.tsx"
+      - "frontend/src/pages/directBridge.ts"
+      - "frontend/src/styles/direct.css"
+      - "desktop/package.json"
+      - "pnpm-lock.yaml"
   push:
     branches: [main]
     paths:
       - ".github/workflows/p2p-preview.yml"
       - "desktop/src/preview/**"
-      - "desktop/src/test-support/p2p-package-smoke.mjs"
+      - "desktop/src/main/p2p-*"
+      - "desktop/src/main/direct-p2p-*"
+      - "desktop/src/main/together*"
+      - "desktop/src/test-support/p2p-*"
+      - "desktop/src/test-support/build-p2p.mjs"
+      - "desktop/src/test-support/together-smoke.mjs"
+      - "frontend/src/direct.tsx"
+      - "frontend/src/pages/Direct*.tsx"
+      - "frontend/src/pages/directBridge.ts"
+      - "frontend/src/styles/direct.css"
+      - "desktop/package.json"
+      - "pnpm-lock.yaml"
 
 permissions:
   contents: read
@@ -42,6 +64,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Два локальных окна, прямой показ и выход без звука на динамиках
+        run: pnpm --dir desktop test:together
       - run: pnpm --dir desktop preview:p2p:${{ matrix.platform }}
         # A PR build otherwise skips even the local ad-hoc signature.
         # No signing secrets; only the Preview target with mac.identity="-".
@@ -53,7 +77,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: spectemus-p2p-preview-${{ matrix.label }}-${{ github.run_id }}
-          path: desktop/release/p2p/Spectemus-P2P-Preview-*-${{ matrix.label }}.zip
+          path: desktop/release/p2p/Spectemus-Simul-P2P-*-${{ matrix.label }}.zip
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
