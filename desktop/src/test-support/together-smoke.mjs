@@ -12,6 +12,7 @@ import { openTogetherWindow } from "../main/together-window.mjs";
 import { openWire } from "../main/p2p-wire.mjs";
 import { createDirectHostIdentity } from "../main/direct-invite.mjs";
 import { createProbeAccess } from "../main/p2p-access.mjs";
+import { END, ACK, readPacket } from "../main/p2p-video-packet.mjs";
 import {
   createRouteObserver,
   createRoutedProbeAccess,
@@ -53,7 +54,7 @@ function routeBench(changedRole) {
     blocked = 0;
   return {
     change() {
-      adapter = "replacement";
+      adapter = adapter === "original" ? "replacement" : "original";
     },
     counts() {
       return { approved, lookups, blocked };
@@ -117,13 +118,15 @@ async function smoke() {
   const file = process.argv.includes("--file");
   const liveRoute = process.argv.includes("--route-live");
   const changeHost = process.argv.includes("--route-host");
+  const atStartup = process.argv.includes("--route-start");
+  assert(!atStartup || (file && !liveRoute));
   const repeat = process.argv.includes("--repeat");
   assert(
     !liveRoute || (file && !repeat),
     "--route-live requires --file without --repeat",
   );
   const routes =
-    (process.argv.includes("--route") || liveRoute) &&
+    (process.argv.includes("--route") || liveRoute || atStartup) &&
     routeBench(changeHost ? "host" : "guest");
   const fixtures = file && createClipFixtures(dir, 18);
   net = await localNetwork();
@@ -163,6 +166,36 @@ async function smoke() {
               }),
       }),
   };
+  const loseEnd = process.argv.includes("--lose-end");
+  let lost = false;
+  if (loseEnd) {
+    assert(file && !repeat && !routes);
+    const connect = options.connect;
+    options.connect = (opts) => {
+      if (opts.config.role !== "host" || lost) return connect(opts);
+      let end;
+      const wire = connect({
+        ...opts,
+        receive(bytes) {
+          const part = readPacket(bytes, 4);
+          if (!lost && part?.kind === ACK && part.seq === end) {
+            lost = true;
+            console.log("Simulated loss of last receipt.");
+            return true;
+          }
+          return opts.receive(bytes);
+        },
+      });
+      return {
+        ...wire,
+        post(bytes) {
+          const part = readPacket(bytes, 4);
+          if (part?.kind === END) end = part.seq;
+          wire.post(bytes);
+        },
+      };
+    };
+  }
   host = openTogetherWindow({
     ...options,
     onLan() {
@@ -172,6 +205,12 @@ async function smoke() {
   guest = openTogetherWindow(options);
   await Promise.all([host.ready, guest.ready]);
   for (const w of [host, guest]) assert(w.window.webContents.isAudioMuted());
+  for (const w of [host, guest]) {
+    await visible(w, "buildVersion");
+    const build = JSON.parse(w.stats.report()).build;
+    assert.equal(await run(w, item("buildVersion") + ".textContent"), build);
+    assert((await run(w, "document.title")).endsWith(build));
+  }
   console.log("Bench audio muted on both windows");
   await visible(host, "create");
   await capture(host, "home");
@@ -203,7 +242,8 @@ async function smoke() {
   await capture(host, "ready");
   const changed = changeHost ? host : guest;
   async function changePath() {
-    assert.equal(routes.counts().approved, 2);
+    const activePair = routes.counts().approved;
+    assert(activePair === 2 || activePair === 4);
     const before = routes.counts().lookups;
     routes.change();
     await visible(changed, "confirmRoute");
@@ -229,13 +269,13 @@ async function smoke() {
       "guest rejoined",
     );
     await visible(guest, "sound");
-    assert.equal(routes.counts().approved, 4);
+    assert.equal(routes.counts().approved, activePair + 2);
     assert.equal(JSON.parse(changed.stats.report()).lastStop, "ROUTE_CHANGED");
     assert(routes.counts().lookups > before);
     assert.equal(routes.counts().blocked, 0);
     console.log("Same room: both peers re-admitted on the confirmed path.");
   }
-  if (routes && !liveRoute) await changePath();
+  if (routes && !liveRoute && !atStartup) await changePath();
   const attempts = [host, guest].map(
     (w) => JSON.parse(w.stats.report()).attempts,
   );
@@ -317,7 +357,30 @@ async function smoke() {
         throw Error("Not ready: local clip");
       },
     });
+    if (atStartup) {
+      assert(!repeat);
+      // Delay only the first resume and settle its stale callback after rejoin.
+      await run(
+        host,
+        `(()=>{
+        const resume=AudioContext.prototype.resume;
+        AudioContext.prototype.resume=function(){
+          AudioContext.prototype.resume=resume;
+          return new Promise(resolve=>{window.finishOldResume=resolve});
+        };
+      })()`,
+      );
+    }
     await clip.start("movie");
+    if (atStartup) {
+      assert(await run(host, "typeof finishOldResume==='function'"));
+      await changePath();
+      await until(host, "!el('pause').disabled", "restarted audio");
+      await run(host, "finishOldResume()");
+      console.log(
+        "Lost route at audio startup: restarted with the original file.",
+      );
+    }
     await visible(host, "pause");
     await click(host, "pause");
     await until(
@@ -389,6 +452,31 @@ async function smoke() {
     console.log(
       "Same movie resumed: playing, frames and audio decoded after route approval.",
     );
+    await click(host, "pause");
+    await run(
+      host,
+      `(()=>{const s=el("seek");s.value="4";s.dispatchEvent(new Event("input"));})()`,
+    );
+    const atPause =
+      "(()=>{const v=document.querySelector('#localPreview video');return v?.paused && !v.seeking && Math.abs(v.currentTime-4)<0.2})()";
+    await until(host, atPause, "seek while paused");
+    await changePath();
+    await until(host, "!el('pause').disabled", "recovered controls");
+    assert(await run(host, atPause));
+    await click(host, "pause");
+    await until(
+      host,
+      "document.querySelector('#localPreview video').currentTime>5",
+      "host continues from seek",
+    );
+    await until(
+      guest,
+      "!el('video').paused && el('video').currentTime>1 && el('video').webkitAudioDecodedByteCount>0",
+      "guest after second recovery",
+    );
+    console.log(
+      "Second interruption: user pause and seek retained; audio and frames resumed.",
+    );
   }
   if (routes) assert.equal(routes.counts().blocked, 0);
   await capture(host, "host");
@@ -428,6 +516,36 @@ async function smoke() {
       "full second monitor",
     );
     console.log("Second clip played to the end. No new search between movies.");
+  }
+  if (loseEnd) {
+    await until(
+      host,
+      "document.querySelector('#localPreview video')?.ended",
+      "source finished",
+    );
+    for (let i = 0; !lost && i < 60; i++) await wait(50);
+    assert(lost);
+    assert.equal(JSON.parse(host.stats.report()).completedTransfers, 0);
+    await until(
+      host,
+      "document.body.innerText.includes('Переподключение')",
+      "missing last receipt triggers recovery",
+    );
+    await visible(host, "choose");
+    for (const w of [host, guest]) {
+      const summary = JSON.parse(w.stats.report());
+      assert(summary.attempts > 1);
+      assert.equal(summary.stage, "DELIVERED");
+    }
+    assert.equal(JSON.parse(host.stats.report()).completedTransfers, 1);
+    await until(
+      guest,
+      "el('video').ended && el('video').currentTime>0 && el('video').webkitAudioDecodedByteCount>0",
+      "end replayed",
+    );
+    console.log(
+      "Last receipt lost: rejoined and finished without another file selection.",
+    );
   }
   await click(host, "leave");
   await visible(host, "create");

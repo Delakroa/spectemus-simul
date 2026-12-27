@@ -1,5 +1,6 @@
 import { END, ACK, readPacket } from "../main/p2p-video-packet.mjs";
 
+export const P2P_BUILD = "SPS-768";
 const reasons = new Set([
   "ROUTE_CHANGED",
   "NOT_DIRECT",
@@ -32,7 +33,7 @@ export function previewDiagnostics(write = () => {}) {
     lastSample = 0;
   function summary() {
     return {
-      build: "SPS-767",
+      build: P2P_BUILD,
       protocol: 4,
       platform: process.platform,
       arch: process.arch,

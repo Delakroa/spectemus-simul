@@ -171,10 +171,14 @@ test("early unmute respects buffering, late play failures cannot replace a new s
   player.authorize("a");
   async function part(seq, seconds) {
     buffered = seconds;
-    await onPart("a", seq, Uint8Array.of(1));
+    await onPart("a", seq, Uint8Array.of(1), false);
   }
-  await part(0, 0.5);
+  controls.volume.value = "0.15";
+  controls.volume.oninput();
   controls.sound.onclick();
+  await part(0, 0.5);
+  assert.equal(video.volume, 0.15);
+  assert.equal(video.muted, false);
   assert.equal(pending.length, 0);
   await part(1, 1.9);
   pending.shift()(Error("autoplay"));

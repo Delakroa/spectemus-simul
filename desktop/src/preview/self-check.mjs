@@ -1,3 +1,4 @@
+import { P2P_BUILD } from "./diagnostics.mjs";
 // Offline probe of the actual packaged windows. No saved keys or public nodes.
 import { app } from "electron";
 import assert from "node:assert/strict";
@@ -60,6 +61,11 @@ export async function verify(win, stats) {
       "typeof require==='undefined' && !window.wire && !!window.spectemusRoom && !window.spectemusRoom.canLan",
     ),
   );
+  await visible("buildVersion");
+  assert.equal(
+    await run("document.getElementById('buildVersion').textContent"),
+    P2P_BUILD,
+  );
   await click("create");
   await click("copy");
   await until(() => !!invitation);
@@ -82,7 +88,7 @@ export async function verify(win, stats) {
   console.log(
     "Preview: one window, invite, automatic wait, QR, guest verification, leave",
   );
-  writeFileSync(join(app.getPath("userData"), "preview-check.ok"), "SPS-767", {
+  writeFileSync(join(app.getPath("userData"), "preview-check.ok"), P2P_BUILD, {
     flag: "wx",
   });
 }

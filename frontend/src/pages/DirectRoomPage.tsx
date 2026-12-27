@@ -5,6 +5,7 @@ import { HomeHero } from "../components/HomeHero";
 import { DirectMedia } from "./DirectMedia";
 import type { Qr, RoomState } from "./directBridge";
 
+declare const __P2P_BUILD__: string;
 const api = window.spectemusRoom;
 const call = (command: string, id: number, ...args: unknown[]) =>
   api.invoke(command, id, ...args).catch(() => false);
@@ -457,6 +458,9 @@ function Room({ room, leave }: { room: RoomState; leave: () => void }) {
 export function DirectRoomPage() {
   const [room, setRoom] = useState<RoomState>();
   const closed = useRef(0);
+  useLayoutEffect(() => {
+    document.title = "Spectemus Simul · " + __P2P_BUILD__;
+  }, []);
   useLayoutEffect(
     () =>
       api.onState((state) => {
@@ -476,6 +480,9 @@ export function DirectRoomPage() {
       brand={
         <span className="brand">
           <Brand />
+          <small id="buildVersion" className="brand__byline">
+            {__P2P_BUILD__}
+          </small>
         </span>
       }
       nav={

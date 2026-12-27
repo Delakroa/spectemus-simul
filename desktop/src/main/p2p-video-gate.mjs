@@ -84,7 +84,10 @@ export function createVideoGate({
       last,
       resolve,
       timer: setTimeout(
-        () => fail(host && !last ? "LINK_LOST" : "MEDIA_FAILED"),
+        // A missing final delivery receipt on a continuous wire is a
+        // transport interruption, not evidence that the file is corrupt.
+        () =>
+          fail(host && (continuous || !last) ? "LINK_LOST" : "MEDIA_FAILED"),
         ackMs,
       ),
     };

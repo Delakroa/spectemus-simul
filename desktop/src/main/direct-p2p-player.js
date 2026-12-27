@@ -95,7 +95,9 @@ function createDirectPlayer(api, el) {
     volume.title = level;
     el("sound").textContent =
       (video.muted ? "Включить " : "Выключить ") + (run?.demo ? "тон" : "звук");
-    if (run?.demo === false) {
+    // A user may set their movie volume while waiting for the first packet.
+    // Demo packets still force their separate quiet defaults below.
+    if (run && run.demo !== true) {
       movieAudio.muted = video.muted;
       movieAudio.volume = video.volume;
     }

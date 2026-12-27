@@ -252,7 +252,7 @@ function createDirectBroadcast(api, el) {
     r.startup = setTimeout(() => fail(r), 5500);
     try {
       let dest;
-      if (previous) {
+      if (previous?.stream) {
         r.audio = previous.audio;
         r.stream = previous.stream;
       } else {
@@ -262,10 +262,14 @@ function createDirectBroadcast(api, el) {
         dest = r.audio.createMediaStreamDestination();
       }
       if (clip) {
-        if (!previous) {
+        if (!previous?.stream) {
           const source = r.audio.createMediaElementSource(clip.video);
           source.connect(dest);
           if (!monitor) source.connect(r.audio.destination);
+          // Attach everything before the first asynchronous play. A
+          // MediaElementSource cannot be created twice for the same video.
+          r.stream = canvas.captureStream(24);
+          r.stream.addTrack(dest.stream.getAudioTracks()[0]);
         }
         r.checkpoints = createDirectCheckpoints(clip.video.currentTime);
         if (!previous?.paused) await clip.video.play();
@@ -295,8 +299,8 @@ function createDirectBroadcast(api, el) {
         tone.start();
         draw(0);
       }
-      if (!previous) {
-        r.stream = canvas.captureStream(clip ? 24 : 15);
+      if (!clip) {
+        r.stream = canvas.captureStream(15);
         r.stream.addTrack(dest.stream.getAudioTracks()[0]);
       }
       const recorder = (r.recorder = new MediaRecorder(r.stream, {
@@ -323,7 +327,12 @@ function createDirectBroadcast(api, el) {
         if (r !== run || r.finished) return;
         r.finished = true;
         if (!clip) draw(duration);
-        release(r);
+        // Keep the source until main confirms the final packet. If the
+        // channel dies while draining, replay from the last displayed part.
+        if (clip && monitor) {
+          el("pause").disabled = el("seek").disabled = true;
+          stopEncoder(r);
+        } else release(r);
       }
       if (clip)
         clip.video.addEventListener("ended", finish, {
@@ -361,19 +370,22 @@ function createDirectBroadcast(api, el) {
     authorize(grant, recovering = false) {
       if (recovering) monitor?.suspend();
       else if (!grant) monitor?.clear();
-      if (recovering && run?.clip && !run.finished) {
+      if (recovering && run?.clip && (!run.finished || monitor)) {
         const old = run;
         suspended = old;
         id = run = undefined;
         const video = old.clip.video;
-        old.paused = video.paused;
+        old.clip.generation++;
+        old.paused = old.clip.pauseRequested;
         stopEncoder(old);
+        if (!old.stream && old.audio && old.audio.state !== "closed")
+          void old.audio.close().catch(() => {});
         old.parts.length = 0;
         video.pause();
         if (
           !old.paused &&
           !video.seeking &&
-          Number.isFinite(old.checkpoints.position)
+          Number.isFinite(old.checkpoints?.position)
         )
           video.currentTime = old.checkpoints.position;
         el("pause").disabled = el("seek").disabled = true;
