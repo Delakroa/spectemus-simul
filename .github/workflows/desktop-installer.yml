@@ -111,12 +111,12 @@ jobs:
           hdiutil attach "${artifacts[0]}" -nobrowse -readonly -mountpoint "$mountpoint"
           trap 'hdiutil detach "$mountpoint" -quiet || true' EXIT
           node scripts/desktop-installed-app-smoke.mjs --platform mac --app "$mountpoint/Spectemus Simul.app"
+          node desktop/src/test-support/desktop-launch-smoke.mjs "$mountpoint/Spectemus Simul.app/Contents/MacOS/Spectemus Simul"
+          cp "${artifacts[0]}" "$RUNNER_TEMP/ffmpeg-source/"
       - uses: actions/upload-artifact@v7
         with:
           name: spectemus-simul-macos-${{ matrix.arch }}-${{ github.run_id }}
-          path: |
-            desktop/release/
-            ${{ runner.temp }}/ffmpeg-source/
+          path: ${{ runner.temp }}/ffmpeg-source/
           if-no-files-found: error
           retention-days: 14
 
@@ -208,6 +208,10 @@ jobs:
             $installer = Start-Process -FilePath $artifacts[0].FullName -ArgumentList @("/S", "/D=$installPath") -Wait -PassThru
             if ($installer.ExitCode -ne 0) { throw "NSIS installer завершился с кодом $($installer.ExitCode)." }
             node scripts/desktop-installed-app-smoke.mjs --platform win --app $installPath
+            if ($LASTEXITCODE -ne 0) { throw "Installed runtime check failed." }
+            node desktop/src/test-support/desktop-launch-smoke.mjs (Join-Path $installPath "Spectemus Simul.exe")
+            if ($LASTEXITCODE -ne 0) { throw "Installed app check failed." }
+            Copy-Item -LiteralPath $artifacts[0].FullName -Destination (Join-Path $env:RUNNER_TEMP "ffmpeg-source") -ErrorAction Stop
           } finally {
             $uninstaller = Join-Path $installPath "Uninstall Spectemus Simul.exe"
             if (Test-Path $uninstaller) {
@@ -221,8 +225,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: spectemus-simul-windows-${{ github.run_id }}
-          path: |
-            desktop/release/
-            ${{ runner.temp }}/ffmpeg-source/
+          path: ${{ runner.temp }}/ffmpeg-source/
           if-no-files-found: error
           retention-days: 14

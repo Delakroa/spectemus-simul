@@ -36,6 +36,7 @@ export function openTogetherWindow({
     },
   });
   const wc = window.webContents;
+  let switching = false;
   wc.session.setPermissionRequestHandler((_w, _p, cb) => cb(false));
   wc.session.setPermissionCheckHandler(() => false);
   wc.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -64,8 +65,16 @@ export function openTogetherWindow({
       e.senderFrame.url !== page
     )
       return false;
-    if (cmd === "lan" && id === 0 && onLan && session.idle()) {
-      onLan();
+    if (switching) return false;
+    if (cmd === "lan") {
+      if (id !== 0 || !onLan || args.length || !session.idle()) return false;
+      switching = true;
+      try {
+        onLan();
+      } catch {
+        switching = false;
+        return false;
+      }
       return true;
     }
     if (cmd === "report") {

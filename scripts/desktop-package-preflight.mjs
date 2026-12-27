@@ -16,6 +16,12 @@ const ffmpeg = platform === "win" ? "ffmpeg.exe" : "ffmpeg";
 const ffprobe = platform === "win" ? "ffprobe.exe" : "ffprobe";
 const required = [
   [resolve(root, "frontend", "dist", "index.html"), "собранный React UI"],
+  ...["room.html", "room.js", "room.css", "p2p-wire.js", "p2p-wire.html"].map(
+    (name) => [
+      resolve(root, "desktop", "dist", name),
+      "интерфейс прямой комнаты: " + name,
+    ],
+  ),
   [
     resolve(root, "desktop", ".sidecars", PUBLIC_BUILD_CONFIG_NAME),
     "desktop public build config",

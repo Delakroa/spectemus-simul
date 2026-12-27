@@ -44,12 +44,12 @@ function Lobby() {
   return (
     <div className="home home--entry together">
       <HomeHero>
-        <span className="service-status">Прямое подключение · Для двоих</span>
+        <span className="service-status">Вдвоём через интернет · Прямая связь</span>
       </HomeHero>
       <section className="room-workspace" aria-labelledby="entryTitle">
         <div className="room-workspace__heading">
           <div>
-            <p className="eyebrow">Ваша комната</p>
+            <p className="eyebrow">На обоих компьютерах — Spectemus Simul</p>
             <h2 id="entryTitle">Начните совместный просмотр</h2>
           </div>
         </div>
@@ -109,8 +109,7 @@ function Lobby() {
         </p>
         <label className="recover">
           <input ref={recover} type="checkbox" defaultChecked />
-          Пока комната открыта, при обрыве связи снова обращаться к узлам поиска и STUN, даже между
-          видео
+          Повторять подключение через узлы поиска и STUN при сбоях, пока комната открыта
         </label>
       </section>
     </div>
@@ -507,8 +506,13 @@ export function DirectRoomPage() {
       }
       nav={
         !room && api.canLan ? (
-          <button className="button" onClick={() => void call("lan", 0)}>
-            Локальная сеть · LAN
+          <button
+            id="openLan"
+            className="button"
+            onClick={() => void call("lan", 0)}
+            title="Для одной домашней сети. Гость откроет ссылку в браузере."
+          >
+            Дома · Гость в браузере
           </button>
         ) : null
       }
