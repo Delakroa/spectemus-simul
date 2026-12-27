@@ -282,6 +282,7 @@ export function checkLocalClip({
       );
     },
     async start(action) {
+      if (action === "replace-invalid") await pick(fixtures.audioOnly);
       await pick(action === "cancel" ? fixtures.silent : fixtures.movie);
       if (action === "tail") await seek(fixtures.duration - 3);
       if (action === "short") await seek(fixtures.duration - 1);

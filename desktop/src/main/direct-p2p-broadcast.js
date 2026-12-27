@@ -73,6 +73,46 @@ function createHostMonitor(el, api) {
   };
 }
 
+// Slow ACKs: hold the source before the hard queue limits. The recorder keeps
+// a continuous WebM timeline (same frame + silence) until delivery catches up.
+// Never resume a user pause, a disposed encoder or a previous admission.
+function createSourceBrake(clip, button, active) {
+  const video = clip.video;
+  let held = false,
+    restarting = false;
+  return (age, queued, parts) => {
+    if (!active() || restarting || video.ended || video.seeking) return held;
+    if (
+      !held &&
+      !video.paused &&
+      !clip.pauseRequested &&
+      !button.disabled &&
+      (age >= 1500 || queued >= 192 * 1024 || parts >= 6)
+    ) {
+      held = true;
+      button.disabled = true;
+      button.textContent = "Ждём сеть…";
+      video.pause();
+    } else if (held && age < 400 && queued < 64 * 1024 && parts <= 1) {
+      held = false;
+      restarting = true;
+      const restore = () => {
+        restarting = false;
+        if (!active()) return;
+        button.textContent = video.paused ? "Продолжить" : "Пауза";
+        button.disabled = false;
+      };
+      if (clip.pauseRequested) restore();
+      else
+        void video.play().then(restore, () => {
+          if (active()) clip.pauseRequested = true;
+          restore();
+        });
+    }
+    return held;
+  };
+}
+
 // Both sources share one bounded encoder, queue and grant. No device capture.
 function createDirectBroadcast(api, el) {
   const canvas = el("previewVideo"),
@@ -294,6 +334,12 @@ function createDirectBroadcast(api, el) {
           { signal: r.events.signal },
         );
         r.quality = createDirectQuality(clip.video);
+        if (monitor)
+          r.brake = createSourceBrake(
+            clip,
+            el("pause"),
+            () => run === r && !r.finished,
+          );
         for (const event of ["seeking", "pause", "playing"]) {
           clip.video.addEventListener(event, r.quality.reset, {
             signal: r.events.signal,
@@ -354,7 +400,16 @@ function createDirectBroadcast(api, el) {
           // Do not wait for a late ACK while encoding more HD frames behind it.
           if (r.pending)
             r.quality.stalled(r.pending.capturedAt, performance.now());
+          const held = r.brake?.(
+            r.pending ? performance.now() - r.pending.capturedAt : 0,
+            r.queued,
+            r.parts.length,
+          );
           drawVideo(clip.video, r.quality.profile);
+          if (held) {
+            r.timer = setTimeout(tick, 200);
+            return;
+          }
         } else draw(Math.min(duration, performance.now() - start));
         r.timer = setTimeout(
           tick,

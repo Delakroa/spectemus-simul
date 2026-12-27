@@ -103,6 +103,21 @@ test("only current admission can choose, preview and explicitly publish once", (
   assert.deepEqual(revoked, ["blob:local.M4V"]);
 });
 
+test("an older picker in the same room cannot replace a newer MKV or revive a discarded preview", () => {
+  const { el, control, picker, video } = bench();
+  control.authorize("current");
+  const old = picker("old.mp4");
+  picker("new.mkv")();
+  const next = video();
+  loaded(next);
+  old();
+  assert.equal(video(), next);
+  const delayed = picker("late.mov");
+  el("discard").onclick();
+  delayed();
+  assert.equal(video(), next);
+  assert(next.removed);
+});
 test("replaced preview and expired picker cannot publish or disrupt the current clip", () => {
   const { el, control, picker, video, published, revoked } = bench();
   control.authorize("id");

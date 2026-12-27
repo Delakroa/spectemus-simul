@@ -7,8 +7,11 @@ function createLocalClip(el, publish) {
   const formats = [".mp4", ".m4v", ".webm", ".mkv", ".mov"];
   const help =
     "MP4, M4V, WebM, MKV и MOV · до 4K. Проверим поддержку перед показом.";
-  let grant, current;
+  let grant,
+    current,
+    choosing = 0;
   function clear() {
+    choosing++;
     const old = current;
     current = undefined;
     if (old) {
@@ -123,12 +126,14 @@ function createLocalClip(el, publish) {
   el("choose").onclick = () => {
     if (!grant || current?.live) return;
     const ticket = grant,
+      request = ++choosing,
       input = document.createElement("input");
     input.type = "file";
     input.accept = formats.join(",");
     input.onchange = () => {
       const file = input.files[0];
-      if (file && grant === ticket && !current?.live) select(file);
+      if (file && grant === ticket && request === choosing && !current?.live)
+        select(file);
     };
     input.click();
   };

@@ -88,6 +88,7 @@ test("pause and seek discard stale samples; a small source cannot be promoted to
 
 const { createDirectBuffer, directReserve } = runInNewContext(
   script("player") + ";({createDirectBuffer,directReserve})",
+  { performance },
 );
 test("start, refill, catch up gently and drain even a very short last clip", () => {
   const next = createDirectBuffer();
@@ -100,10 +101,88 @@ test("start, refill, catch up gently and drain even a very short last clip", () 
   assert.equal(next(4).rate, 1.04);
   assert.equal(next(2.5).rate, 1.04);
   assert.equal(next(1.9).rate, 1);
-  assert.equal(next(0.1).target, 2);
+  assert.equal(next(0.1).target, 2.5);
   assert.equal(next(0.1, true).target, 0);
   assert.equal(createDirectBuffer()(0.5, true).target, 0);
 });
+test("repeated starvation grows the reserve, stable playback resets it, END never waits", () => {
+  let now = 0;
+  const next = runInNewContext(script("player") + ";createDirectBuffer()", {
+    performance: { now: () => now },
+  });
+  for (const refill of [2, 2.5, 3, 3.5, 3.5]) {
+    assert.equal(next(4).target, 0);
+    now += 3000;
+    assert.equal(next(0.1).target, refill);
+    assert.equal(next(refill - 0.1).target, refill);
+  }
+  assert.equal(next(4).rate, 1);
+  now += 21000;
+  assert.equal(next(0.1).target, 2);
+  assert.equal(next(0, true).target, 0);
+});
+
+test("source brake drains the queue and ignores late play results on a new encoder", async () => {
+  const brake = runInNewContext(script("broadcast") + ";createSourceBrake");
+  let active = true,
+    plays = 0;
+  const request = Promise.withResolvers(),
+    button = { disabled: false };
+  const video = {
+    paused: false,
+    pause() {
+      this.paused = true;
+    },
+    play() {
+      plays++;
+      return request.promise;
+    },
+  };
+  const clip = { video, pauseRequested: false };
+  const update = brake(clip, button, () => active);
+  assert(!update(1499, 0, 0));
+  assert(update(1500, 0, 0));
+  assert(video.paused && button.disabled);
+  assert(update(399, 0, 2));
+  assert(update(300, 65536, 1));
+  assert(!update(300, 0, 1));
+  update(300, 0, 1);
+  assert.equal(plays, 1);
+  active = false;
+  button.textContent = "next";
+  request.reject(Error("late"));
+  await Promise.resolve();
+  assert.equal(button.textContent, "next");
+  assert(!clip.pauseRequested);
+});
+
+test("backpressure never restarts a user pause and a denied play leaves manual resume", async () => {
+  const brake = runInNewContext(script("broadcast") + ";createSourceBrake");
+  const button = { disabled: false };
+  let calls = 0;
+  const video = {
+    paused: true,
+    pause() {
+      this.paused = true;
+    },
+    play() {
+      calls++;
+      return Promise.reject(Error("blocked"));
+    },
+  };
+  const clip = { video, pauseRequested: true };
+  const update = brake(clip, button, () => true);
+  assert(!update(3000, 0, 8));
+  update(0, 0, 0);
+  assert.equal(calls, 0);
+  clip.pauseRequested = video.paused = false;
+  assert(update(0, 196608, 0));
+  update(0, 0, 0);
+  await Promise.resolve();
+  assert(clip.pauseRequested && !button.disabled);
+  assert.equal(button.textContent, "Продолжить");
+});
+
 test("never count a future range across a gap as playable reserve", () => {
   const ranges = { length: 2, start: (i) => [0, 8][i], end: (i) => [4, 12][i] };
   assert.equal(directReserve(ranges, 3), 1);
@@ -153,6 +232,7 @@ test("early unmute respects buffering, late play failures cannot replace a new s
     }
   }
   const player = runInNewContext(script("player") + ";createDirectPlayer", {
+    performance,
     window: new EventTarget(),
     MediaSource: Source,
     Uint8Array,
