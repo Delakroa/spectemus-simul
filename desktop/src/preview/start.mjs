@@ -1,15 +1,14 @@
 import { app, Menu, clipboard, safeStorage, dialog } from "electron";
 import { openTogetherWindow } from "../main/together-window.mjs";
 import { createDirectSecurityStore } from "../main/direct-security-store.mjs";
-import { previewDiagnostics } from "./diagnostics.mjs";
 
 const check = process.argv.includes("--p2p-preview-check");
-const stats = previewDiagnostics();
 let active;
 
 function menu() {
   const copy = () => {
-    clipboard.writeText(stats.report());
+    if (!active) return;
+    clipboard.writeText(active.stats.report());
     void dialog.showMessageBox({
       message: "Диагностика скопирована",
       detail:
@@ -37,7 +36,6 @@ async function start() {
   menu();
   const bench = check ? await import("./self-check.mjs") : null;
   active = openTogetherWindow({
-    stats,
     connect: bench?.noNetwork,
     writeClipboard: bench?.capture,
     loadIdentity:
@@ -59,7 +57,7 @@ async function start() {
   });
   await active.ready;
   if (bench) {
-    await bench.verify(win, stats);
+    await bench.verify(win, active.stats);
     app.exit(0);
   }
 }

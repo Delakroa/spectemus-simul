@@ -143,7 +143,7 @@ function createLocalClip(el, publish) {
       return;
     clip.live = true;
     clip.video.hidden = true;
-    hint.textContent = "Идёт показ · Пауза не продлевает срок комнаты";
+    hint.textContent = "Идёт показ";
     share.hidden = true;
     pause.hidden = false;
     pause.disabled = true;

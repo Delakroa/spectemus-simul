@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createVideoGate, createVideoBudget } from "./p2p-video-gate.mjs";
-import { createViewingLease } from "./p2p-viewing-lease.mjs";
+import { createViewingLease, createRoomLease } from "./p2p-viewing-lease.mjs";
 import { createP2pHostRoom } from "./p2p-host-room.mjs";
 import { parseP2pInvitation, p2pDiscovery } from "./p2p-invite.mjs";
 import { createAdmission, validGuestName } from "./p2p-admission.mjs";
@@ -34,7 +34,7 @@ function controller({
     const departing =
       reason === "OFF" &&
       connection.phase === "ADMITTED" &&
-      old?.session.recover;
+      (together || old?.session.recover);
     current = undefined;
     connection = { phase: reason };
     clearTimeout(old?.retry);
@@ -49,20 +49,18 @@ function controller({
     const session = {
       recover,
       role: config.role,
-      budget: createVideoBudget(),
+      budget: createVideoBudget(undefined, together),
       attempts: 0,
     };
     const waitForInvite = together && config.role === "host";
-    session.lease = createViewingLease(
-      () => {
-        if (current?.session !== session) return;
-        stop("TIMEOUT");
-        notify();
-      },
-      undefined,
-      undefined,
-      waitForInvite,
-    );
+    const expire = () => {
+      if (current?.session !== session) return;
+      stop(connection.phase === "RECOVERING" ? "RECOVERY_TIMEOUT" : "TIMEOUT");
+      notify();
+    };
+    session.lease = together
+      ? createRoomLease(expire, waitForInvite)
+      : createViewingLease(expire);
     launch(
       session,
       waitForInvite ? { ...config, waitForInvite } : config,
@@ -100,13 +98,18 @@ function controller({
         (resuming && reason === "DENIED");
       if (
         transient &&
-        session.playing &&
+        (together || session.playing) &&
         session.recovery &&
         session.attempts < 8 &&
         lease.active() &&
         roomOpen() &&
         current === run
       ) {
+        if (together && !lease.recovering()) {
+          stop("RECOVERY_TIMEOUT");
+          notify();
+          return;
+        }
         const waiting = { session };
         current = waiting;
         connection = { phase: "RECOVERING" };
@@ -120,7 +123,7 @@ function controller({
           if (current !== waiting) return;
           if (!lease.active() || !roomOpen()) {
             if (current === waiting) {
-              stop("TIMEOUT");
+              stop(together ? "RECOVERY_TIMEOUT" : "TIMEOUT");
               notify();
             }
             return;
@@ -170,27 +173,37 @@ function controller({
       connection = run.auth.snapshot();
       if (connection.phase === "ADMITTED") {
         if (!active()) throw Error("EXPIRED");
-        if (together && !resuming && !lease.admitted()) throw Error("EXPIRED");
+        if (together && !lease.admitted()) throw Error("EXPIRED");
         if (session.recover && !resuming)
           session.recovery = run.auth.recovery();
-        run.media = createVideoGate({
-          role: config.role,
-          active,
-          budget: session.budget,
-          progress() {
-            if (!active() || !lease.progress()) return false;
-            session.playing = true;
-            session.attempts = 0;
-            return true;
-          },
-          onEnd: () => {
-            session.playing = false;
-          },
-          post: (frame) => run.wire.post(frame),
-          deliver,
-          abort: onClose,
-        });
-        connection = { ...connection, mediaId: run.media.id };
+        function prepareMovie(offset) {
+          run.media = createVideoGate({
+            continuous: together,
+            offset,
+            onComplete(next) {
+              if (!together || !active()) return;
+              prepareMovie(next);
+              notify();
+            },
+            role: config.role,
+            active,
+            budget: session.budget,
+            progress() {
+              if (!active() || !lease.progress()) return false;
+              session.playing = true;
+              session.attempts = 0;
+              return true;
+            },
+            onEnd: () => {
+              session.playing = false;
+            },
+            post: (frame) => run.wire.post(frame),
+            deliver,
+            abort: onClose,
+          });
+          connection = { ...connection, mediaId: run.media.id };
+        }
+        prepareMovie(0);
         run.wire.enableMedia();
       }
       notify();
@@ -203,7 +216,7 @@ function controller({
     }
     try {
       run.wire = connect({
-        config,
+        config: together ? { ...config, continuous: true } : config,
         lease,
         env,
         onClose,

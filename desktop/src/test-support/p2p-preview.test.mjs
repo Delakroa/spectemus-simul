@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { diagnosticJournal } from "../main/p2p-journal.mjs";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { previewDiagnostics } from "../preview/diagnostics.mjs";
-import { receipt, packet, DATA } from "../main/p2p-video-packet.mjs";
+import { receipt, packet, END, DATA } from "../main/p2p-video-packet.mjs";
 
 function attach(stats) {
   let handlers;
@@ -28,13 +31,13 @@ test("preview reports only counters and fixed codes, not a room or payload", () 
   wire.enableMedia();
   const report = () => JSON.parse(stats.report());
   assert.equal(report().stage, "ADMITTED");
-  handlers.receive(receipt(0, 0));
-  handlers.receive(receipt(1, 1));
+  handlers.receive(receipt(0, 0, 4));
+  handlers.receive(receipt(1, 1, 4));
   assert.equal(report().stage, "TRANSFER");
   handlers.onClose("private");
   assert.deepEqual(report(), {
-    build: "SPS-765",
-    protocol: 3,
+    build: "SPS-766",
+    protocol: 4,
     platform: process.platform,
     arch: process.arch,
     role: "host",
@@ -43,6 +46,7 @@ test("preview reports only counters and fixed codes, not a room or payload", () 
     lastStop: "UNKNOWN",
     acknowledgements: 2,
     displayedPrefix: 1,
+    completedTransfers: 0,
   });
   assert(!stats.report().includes("private"));
 });
@@ -55,8 +59,8 @@ test("late control and media callbacks cannot overwrite a new role or recovery",
   stats.select("guest");
   const guest = attach(stats);
   guest.wire.enableMedia();
-  guest.handlers.receive(packet(DATA, 0, Uint8Array.of(42)));
-  guest.wire.post(receipt(0, 0));
+  guest.handlers.receive(packet(DATA, 0, Uint8Array.of(42), 4));
+  guest.wire.post(receipt(0, 0, 4));
   old.handlers.onClose("DENIED");
   old.wire.enableMedia();
   assert.equal(report().stage, "TRANSFER");
@@ -64,7 +68,7 @@ test("late control and media callbacks cannot overwrite a new role or recovery",
   guest.handlers.onClose("ROUTE_CHANGED");
   const fresh = attach(stats);
   fresh.wire.enableMedia();
-  guest.wire.post(receipt(1, 1));
+  guest.wire.post(receipt(1, 1, 4));
   guest.handlers.onClose("LINK_LOST");
   assert.equal(report().lastStop, "ROUTE_CHANGED");
   assert.equal(report().stage, "ADMITTED");
@@ -96,4 +100,42 @@ test("preview and ordinary desktop do not share startup, profile or output", () 
   assert(
     normal.build.mac.forceCodeSigning && normal.build.win.forceCodeSigning,
   );
+});
+
+test("journal records completed transfers and actual timeout without room or media data", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "spectemus-report-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const stats = previewDiagnostics(diagnosticJournal(dir));
+  stats.select("host");
+  const { wire, handlers } = attach(stats);
+  wire.enableMedia();
+  wire.post(packet(DATA, 0, new TextEncoder().encode("private"), 4));
+  handlers.receive(receipt(0, 0, 4));
+  wire.post(packet(END, 1, new Uint8Array(), 4));
+  handlers.receive(receipt(1, 1, 4));
+  handlers.onClose("CLOSED");
+  stats.observe({ connection: { phase: "RECOVERY_TIMEOUT", link: "private" } });
+  stats.leave();
+  const log = readFileSync(join(dir, "p2p-diagnostics.jsonl"), "utf8");
+  assert(!log.includes("private"));
+  const rows = log
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert(
+    rows.some(
+      (row) => row.stage === "DELIVERED" && row.completedTransfers === 1,
+    ),
+  );
+  assert.equal(rows.at(-1).lastStop, "RECOVERY_TIMEOUT");
+  assert.equal(JSON.parse(stats.report()).lastStop, "RECOVERY_TIMEOUT");
+});
+
+test("late wire teardown cannot replace the timeout with CLOSED", () => {
+  const stats = previewDiagnostics();
+  stats.select("guest");
+  const { handlers } = attach(stats);
+  stats.observe({ connection: { phase: "TIMEOUT" } });
+  handlers.onClose("CLOSED");
+  assert.equal(JSON.parse(stats.report()).lastStop, "TIMEOUT");
 });

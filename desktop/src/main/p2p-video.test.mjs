@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createVideoGate } from "./p2p-video-gate.mjs";
+import { createVideoGate, createVideoBudget } from "./p2p-video-gate.mjs";
 import {
   DATA,
+  DEMO,
   END,
   ACK,
   MAX_PAYLOAD,
@@ -319,4 +320,36 @@ test("only host data and guest receipts, no send on congestion", async () => {
   slow.channel.bufferedAmount = MAX_PAYLOAD + 1;
   await slow.post(data);
   assert.equal(slow.sent.length, 0);
+});
+
+test("v4 rejects empty movies and replay; test tone is marked only on first part", (t) => {
+  const bytes = Uint8Array.of(1);
+  const opts = { continuous: true, offset: MAX_PARTS + 7 };
+  assert.throws(() => packet(DEMO, 0, bytes));
+  const { gate, log } = setup(t, "guest", opts);
+  assert(gate.receive(packet(DEMO, opts.offset, bytes, 4)));
+  assert.deepEqual(log.received, [[gate.id, 0, bytes, true]]);
+  assert(gate.appended(gate.id, 0));
+  assert(!gate.receive(packet(DEMO, opts.offset + 1, bytes, 4)));
+  for (const invalid of [
+    packet(END, opts.offset, new Uint8Array(), 4),
+    packet(DATA, 0, bytes, 4),
+    packet(DATA, 0, bytes),
+  ]) {
+    assert(!setup(t, "guest", opts).gate.receive(invalid));
+  }
+  const sender = setup(t, "host", opts).gate;
+  assert(!sender.send(sender.id, 0, new Uint8Array()));
+});
+
+test("continuous budget never renews on file change but has no hour-sized part cap", () => {
+  let now = 0;
+  const budget = createVideoBudget(() => now, true);
+  for (let i = 0; i < MAX_PARTS + 1; i++) {
+    assert(budget(1));
+    if ((i + 1) % WINDOW_PARTS === 0) {
+      assert(!budget(1));
+      now += WINDOW_MS;
+    }
+  }
 });

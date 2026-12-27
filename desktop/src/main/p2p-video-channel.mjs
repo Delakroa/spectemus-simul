@@ -1,7 +1,8 @@
 import { ACK, readPacket, MAX_PAYLOAD } from "./p2p-video-packet.mjs";
 
-export function prepareVideo(pc, role, stop) {
-  const channel = pc.createDataChannel("spectemus-video-v3", {
+export function prepareVideo(pc, role, stop, continuous = false) {
+  const version = continuous ? 4 : 3;
+  const channel = pc.createDataChannel("spectemus-video-v" + version, {
     id: 44,
     ordered: true,
     negotiated: true,
@@ -19,7 +20,7 @@ export function prepareVideo(pc, role, stop) {
         if (active()) open = true;
       });
       function valid(bytes, outbound) {
-        const part = readPacket(bytes);
+        const part = readPacket(bytes, version);
         const expectPayload = outbound ? role === "host" : role === "guest";
         return (
           open &&

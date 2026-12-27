@@ -16,6 +16,7 @@ export function createTogetherSession({
   function leave() {
     const old = active;
     active = undefined;
+    if (old) stats.leave();
     old?.entry.dispose();
   }
   function select(role, name, recover) {
@@ -28,6 +29,7 @@ export function createTogetherSession({
       connect: (opts) => stats.connect(connect, opts),
       publish(state) {
         if (active !== run) return;
+        stats.observe(state);
         send({ role, id: run.id, name, ...state });
       },
       deliver(...args) {
@@ -74,7 +76,7 @@ export function createTogetherSession({
       if (cmd === "copy" && args.length === 1) return entry.copy(args[0]);
       if (cmd === "qr" && args.length === 1) return entry.qr(args[0]);
       if (cmd === "decide" && args.length === 2) return entry.decide(...args);
-      if (cmd === "sendPart" && args.length === 3)
+      if (cmd === "sendPart" && (args.length === 3 || args.length === 4))
         return entry.sendPart(...args);
       if (cmd === "retry" && !args.length) {
         wait(run);

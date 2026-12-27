@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   DATA,
+  DEMO,
   END,
   ACK,
   WINDOW_MS,
@@ -13,7 +14,10 @@ import {
 } from "./p2p-video-packet.mjs";
 
 // Account across replacement wires, including unacknowledged packets.
-export function createVideoBudget(now = () => performance.now()) {
+export function createVideoBudget(
+  now = () => performance.now(),
+  continuous = false,
+) {
   const recent = [];
   let total = 0,
     parts = 0;
@@ -25,7 +29,7 @@ export function createVideoBudget(now = () => performance.now()) {
     if (
       total + n > WINDOW_BYTES ||
       recent.length >= WINDOW_PARTS ||
-      parts >= MAX_PARTS
+      (!continuous && parts >= MAX_PARTS)
     )
       return false;
     recent.push({ time, size: n });
@@ -44,11 +48,15 @@ export function createVideoGate({
   now = () => performance.now(),
   budget = createVideoBudget(now),
   onEnd = () => {},
+  onComplete = () => {},
+  continuous = false,
+  offset = 0,
   post,
   deliver,
   abort,
   ackMs = 5500,
 }) {
+  const version = continuous ? 4 : 3;
   const host = role === "host",
     id = randomUUID();
   let seq = 0,
@@ -83,7 +91,8 @@ export function createVideoGate({
     pending.timer.unref();
   }
   function complete(count) {
-    if (count < displayed || (pending.last && count > seq)) return fail();
+    if (count < displayed || count > seq + (pending.last ? 0 : 1))
+      return fail();
     displayed = count;
     // Neither control traffic nor unsent/unacknowledged chunks extend access.
     if (!pending.last && !progress()) return fail();
@@ -92,20 +101,27 @@ export function createVideoGate({
     seq++;
     pending.resolve?.({ displayed });
     pending = undefined;
+    if (ended) onComplete(offset + seq);
     return true;
   }
   return {
     id,
     close,
-    send(grant, index, data) {
+    send(grant, index, data, demo = false) {
       if (!host || grant !== id || !permitted() || pending || seq !== index)
         return false;
       if (!(data instanceof Uint8Array) || !budget(data.byteLength))
         return fail();
-      const kind = data.length ? DATA : END;
+      if (
+        typeof demo !== "boolean" ||
+        (demo && (!continuous || seq !== 0 || !data.length)) ||
+        (!seq && !data.length)
+      )
+        return fail();
+      const kind = data.length ? (demo ? DEMO : DATA) : END;
       return new Promise((resolve) => {
         try {
-          const frame = packet(kind, seq, data);
+          const frame = packet(kind, offset + seq, data, version);
           begin(kind === END, resolve);
           post(frame);
         } catch {
@@ -116,17 +132,24 @@ export function createVideoGate({
     },
     receive(frame) {
       if (!permitted()) return false;
-      const part = readPacket(frame);
-      if (!part || part.seq !== seq) return fail();
+      const part = readPacket(frame, version);
+      if (!part || part.seq !== offset + seq) return fail();
       if (host) {
         if (!pending || part.kind !== ACK) return fail();
         return complete(part.displayed);
       } else {
-        if (pending || part.kind === ACK || !budget(part.payload.length))
+        if (
+          pending ||
+          part.kind === ACK ||
+          (part.kind === END && !seq) ||
+          (part.kind === DEMO && seq !== 0) ||
+          !budget(part.payload.length)
+        )
           return fail();
         begin(part.kind === END);
         try {
-          deliver(id, seq, part.payload);
+          if (continuous) deliver(id, seq, part.payload, part.kind === DEMO);
+          else deliver(id, seq, part.payload);
         } catch {
           return fail();
         }
@@ -137,7 +160,7 @@ export function createVideoGate({
       if (host || id !== grant || !permitted() || !pending || seq !== index)
         return false;
       try {
-        const frame = receipt(seq, count);
+        const frame = receipt(offset + seq, count, version);
         if (!complete(count)) return false;
         post(frame);
         return true;

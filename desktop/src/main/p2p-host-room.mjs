@@ -12,6 +12,7 @@ import {
 const require = createRequire(import.meta.url);
 
 export function createP2pHostRoom({
+  together = false,
   loadIdentity,
   writeClipboard,
   publish = () => {},
@@ -41,7 +42,7 @@ export function createP2pHostRoom({
         ? Math.max(0, current.info.expiresAt - Math.floor(now() / 1000))
         : 0,
       roomSecondsLeft:
-        phase === "used"
+        phase === "used" && !together
           ? Math.max(0, room.endsAt - Math.floor(now() / 1000))
           : 0,
     });
@@ -103,7 +104,7 @@ export function createP2pHostRoom({
         identity,
         id: randomBytes(16).toString("base64url"),
         fingerprint: identity.summary().hostFingerprint,
-        endsAt: Math.floor(now() / 1000) + 3600,
+        endsAt: together ? Infinity : Math.floor(now() / 1000) + 3600,
       };
       mint();
       if (attempt !== generation) return;
@@ -175,6 +176,7 @@ export function createP2pHostRoom({
       refresh();
       if (!current || !sameP2pInvitation(current.info, confirmed)) return false;
       current = undefined;
+      if (together) clearInterval(timer);
       update("used");
       return true;
     },
