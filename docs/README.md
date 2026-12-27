@@ -11,8 +11,8 @@
 - [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) — единый порядок развития: LAN
   quality, host-owned Internet mode и release gates.
 - [SPS-736_HOST_OWNED_INTERNET_ROADMAP.md](SPS-736_HOST_OWNED_INTERNET_ROADMAP.md) —
-  архитектурный разворот: компьютер host-а ведёт комнату, центральный
-  Internet-контур отложен, следующий шаг — сетевой proof.
+  история перехода к комнате на компьютере хоста. Актуальные условия
+  подключения и ограничения — в [инструкции к P2P](../README.md).
 - [SPS-737_HOST_SEGMENT_TRANSPORT_POC.md](SPS-737_HOST_SEGMENT_TRANSPORT_POC.md) —
   изолированный local proof fMP4 → DataChannel → MSE без live encoder;
   межсетевой gate остаётся открытым.
