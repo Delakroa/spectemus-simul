@@ -55,6 +55,26 @@ test("preview reports only counters and fixed codes, not a room or payload", () 
   assert(!stats.report().includes("private"));
 });
 
+test("only fixed ICE stages for the current attempt reach diagnostics", () => {
+  const stats = previewDiagnostics();
+  stats.select("guest");
+  const old = attach(stats);
+  old.handlers.onNetwork("private");
+  assert(!stats.report().includes("private"));
+  old.handlers.onNetwork("ICE_CHECKING");
+  old.handlers.onNetwork("ICE_UNANSWERED");
+  assert.equal(JSON.parse(stats.report()).network, "ICE_UNANSWERED");
+  old.handlers.onClose("NO_DIRECT_PATH");
+  stats.observe({ connection: { phase: "SEARCHING", retrying: true } });
+  assert.equal(JSON.parse(stats.report()).stage, "RETRYING");
+  const fresh = attach(stats);
+  old.handlers.onNetwork("ICE_CHECKING");
+  assert.equal(JSON.parse(stats.report()).network, undefined);
+  fresh.handlers.onNetwork("ICE_CHECKING");
+  fresh.wire.enableMedia();
+  assert.equal(JSON.parse(stats.report()).network, undefined);
+});
+
 test("late control and media callbacks cannot overwrite a new role or recovery", () => {
   const stats = previewDiagnostics();
   const report = () => JSON.parse(stats.report());

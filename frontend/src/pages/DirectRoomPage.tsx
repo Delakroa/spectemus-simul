@@ -219,6 +219,11 @@ function nextStep(room: RoomState): readonly [string, string, boolean?] {
   switch (connection.phase) {
     case "OFF":
     case "SEARCHING":
+      if (connection.retrying)
+        return [
+          "Пробуем ещё раз",
+          "Прямой канал не открылся с первой попытки. Оставьте оба приложения открытыми, ссылка остаётся прежней.",
+        ];
       return host
         ? [
             "Ждём гостя",

@@ -10,4 +10,5 @@ contextBridge.exposeInMainWorld("wire", {
   onDecision: (fn) => ipc.once("wire:decision", () => fn()),
   onLeave: (fn) => ipc.once("wire:leave", () => fn()),
   state: (code) => ipc.send("wire:state", code),
+  network: (stage) => ipc.send("wire:network", stage),
 });

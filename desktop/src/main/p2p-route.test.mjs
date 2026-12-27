@@ -58,6 +58,12 @@ function setup(overrides = {}) {
   };
   return { ...createRouteObserver(options), calls, options, routes };
 }
+test("macOS retries cannot use a different interface before proxy or DNS", async () => {
+  const x = setup({ authorizePath: () => false });
+  assert.equal(await x.observeRoute(), null);
+  assert.deepEqual(x.calls.proxy, []);
+  assert.deepEqual(x.calls.dns, []);
+});
 test("the selected peer must follow the approved route, not only the discovery servers", async () => {
   const a = setup(),
     ip = "8.8.8.8";

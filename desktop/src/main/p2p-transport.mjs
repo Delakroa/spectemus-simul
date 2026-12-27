@@ -40,6 +40,8 @@ export function startProbe({
   PeerConnection = globalThis.RTCPeerConnection,
   waitForInvite = false,
   continuous = false,
+  firstContactRetry = false,
+  onNetwork = () => {},
 }) {
   const peers = new Set();
   const pendingChannels = new WeakMap();
@@ -48,6 +50,8 @@ export function startProbe({
     checkingPeer = false;
   let closed = false,
     search,
+    directCheck,
+    sample,
     expiry,
     monitor,
     checking = false;
@@ -60,6 +64,8 @@ export function startProbe({
     if (closed) return;
     closed = true;
     clearTimeout(search);
+    clearTimeout(directCheck);
+    clearTimeout(sample);
     clearTimeout(expiry);
     clearInterval(monitor);
     try {
@@ -218,6 +224,8 @@ export function startProbe({
       peerId = id;
       pc = room.getPeers()[id]?.connection;
       if (!pc || !connectedPeer()) return stop("NOT_DIRECT");
+      clearTimeout(directCheck);
+      clearTimeout(sample);
       report("CHECKING");
       const ice = pc.sctp?.transport?.iceTransport;
       if (!ice) return stop("NOT_DIRECT");
@@ -349,6 +357,30 @@ export function startProbe({
           )
             return;
           checkingPeer = true;
+          // Only start the short budget once ICE is actually checking.
+          // Do not shorten the host's invitation or interrupt admission.
+          if (continuous && firstContactRetry) {
+            directCheck = setTimeout(() => {
+              if (!pc) stop("NO_DIRECT_PATH");
+            }, 18000);
+          }
+          onNetwork("ICE_CHECKING");
+          sample = setTimeout(async () => {
+            if (closed || pc) return;
+            try {
+              const stats = await this.getStats();
+              if (closed || pc) return;
+              const pairs = [...stats.values()].filter(
+                (item) => item.type === "candidate-pair",
+              );
+              if (pairs.some((pair) => pair.responsesReceived > 0))
+                onNetwork("ICE_REPLY");
+              else if (pairs.some((pair) => pair.requestsSent > 0))
+                onNetwork("ICE_UNANSWERED");
+            } catch {
+              // Sampling never authorizes or stops a connection.
+            }
+          }, 8000);
           // The host can wait ten minutes for an invitation. Once a remote
           // description arrived, time out the direct check like the guest.
           if (role === "host" && waitForInvite) {

@@ -15,7 +15,17 @@ const preload = fileURLToPath(
 // This isolated, non-visible page is the only renderer with WebRTC access.
 // No UI IPC is registered here and no capability or signing key leaves main.
 export function openWire(
-  { config, exchange, onClose, env, permit, receive, lease, authorizePath },
+  {
+    config,
+    exchange,
+    onClose,
+    env,
+    permit,
+    receive,
+    lease,
+    authorizePath,
+    onNetwork,
+  },
   { page = pageFile, origins = network.SIGNAL, accessForSession } = {},
 ) {
   const window = new BrowserWindow({
@@ -119,6 +129,9 @@ export function openWire(
       "wire:media",
       (e, frame) => trusted(e) && ready && enabled && receive(frame),
     );
+    wc.ipc.on("wire:network", (e, stage) => {
+      if (trusted(e) && !ready && !departure) onNetwork?.(stage);
+    });
     wc.ipc.on("wire:state", (e, code) => {
       if (!trusted(e)) return;
       if (code === "DIRECT") {

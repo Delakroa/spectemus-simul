@@ -89,6 +89,57 @@ test("guest only contacts discovery after local review; role cannot be elevated"
   assert.equal(wires[1].config.role, "guest");
 });
 
+test("a fresh attempt before admission reuses the lease, not the socket or permissions", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const host = setup(t),
+    guest = setup(t);
+  await host.invoke("create", 0, "Host", true);
+  await host.invoke("copy", host.last().id, host.last().inviteId);
+  await guest.invoke("join", 0, host.link(), "Guest", true);
+  await guest.invoke("confirm", guest.last().id, guest.last().reviewId);
+  for (const x of [host, guest]) {
+    const old = x.wires[0];
+    assert(old.config.firstContactRetry && old.authorizePath("original"));
+    old.onClose("NO_DIRECT_PATH");
+    assert(x.last().connection.retrying);
+    t.mock.timers.tick(750);
+    const next = x.wires[1];
+    assert.equal(next.lease, old.lease);
+    assert.equal(next.config.roomId, old.config.roomId);
+    assert.equal(next.config.firstContactRetry, true);
+    assert(!next.authorizePath("different"));
+    assert(next.authorizePath("original"));
+    assert(!old.permit() && !next.permit());
+    old.onClose("LINK_LOST");
+    assert.equal(x.last().connection.phase, "SEARCHING");
+    next.onClose("NO_DIRECT_PATH");
+    t.mock.timers.tick(2000);
+    assert.equal(x.wires.length, 2);
+    assert.equal(x.last().connection.phase, "NO_DIRECT_PATH");
+  }
+});
+
+test("no auto retry when disabled, rejected, already bound or cancelled", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const mode of ["disabled", "denied", "bound", "cancel", "renew"]) {
+    const x = setup(t);
+    await x.invoke("create", 0, "Host", mode !== "disabled");
+    const old = x.wires[0];
+    if (mode === "bound")
+      old.exchange({
+        kind: "bind",
+        binding: "ab".repeat(32) + "cd".repeat(32),
+      });
+    old.onClose(mode === "denied" ? "DENIED" : "NO_DIRECT_PATH");
+    if (mode === "cancel") await x.invoke("leave", x.last().id);
+    if (mode === "renew")
+      await x.invoke("renew", x.last().id, x.last().inviteId);
+    t.mock.timers.tick(2000);
+    assert.equal(x.wires.length, mode === "renew" ? 2 : 1, mode);
+    assert(!old.lease.active());
+  }
+});
+
 test("legacy and expired signed invitations stop before discovery", async (t) => {
   const { invoke, last, wires } = setup(t);
   const identity = createDirectHostIdentity();

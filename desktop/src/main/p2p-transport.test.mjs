@@ -141,6 +141,8 @@ function setup(
     early,
     direct = true,
     waitForInvite = false,
+    firstContactRetry = false,
+    onNetwork,
   } = {},
 ) {
   const calls = [],
@@ -185,6 +187,9 @@ function setup(
   const entry = startProbe({
     role,
     waitForInvite,
+    firstContactRetry,
+    continuous: firstContactRetry,
+    onNetwork,
     access,
     roomId: "a".repeat(32),
     password: "b".repeat(64),
@@ -229,6 +234,40 @@ const probe = JSON.stringify({
   schemaVersion: 1,
   type: "probe",
   nonce: "d".repeat(32),
+});
+test("first direct timeout starts at ICE and never treats an unanswered packet as a connection", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const stages = [];
+  const x = setup(t, {
+    firstContactRetry: true,
+    waitForInvite: true,
+    access: {
+      check: async () => ({
+        addresses: route.addresses,
+        deadline: Number.MAX_SAFE_INTEGER,
+      }),
+    },
+    onNetwork: (stage) => stages.push(stage),
+    report: () =>
+      new Map([
+        [
+          "pair",
+          { type: "candidate-pair", requestsSent: 7, responsesReceived: 0 },
+        ],
+      ]),
+  });
+  await tick();
+  t.mock.timers.tick(50000);
+  assert.equal(x.calls.at(-1), "SEARCHING");
+  x.pc.iceConnectionState = "checking";
+  x.pc.dispatchEvent(new Event("iceconnectionstatechange"));
+  t.mock.timers.tick(17999);
+  await tick();
+  assert.deepEqual(stages, ["ICE_CHECKING", "ICE_UNANSWERED"]);
+  assert.equal(x.calls.at(-1), "SEARCHING");
+  t.mock.timers.tick(1);
+  assert.equal(x.calls.at(-1), "NO_DIRECT_PATH");
+  assert.equal(x.sent.length, 0);
 });
 test("a probe arriving before peer join waits for the selected path", async (t) => {
   const x = setup(t, { role: "guest", early: probe });

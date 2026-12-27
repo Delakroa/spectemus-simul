@@ -10,6 +10,7 @@ export interface RoomState {
   roomSecondsLeft?: number;
   connection: {
     phase: string;
+    retrying?: boolean;
     code?: string;
     name?: string;
     requestId?: string;

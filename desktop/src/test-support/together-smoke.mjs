@@ -194,6 +194,19 @@ async function smoke() {
           }),
   };
   const loseEnd = process.argv.includes("--lose-end");
+  const retryContact = process.argv.includes("--retry-contact");
+  if (retryContact) {
+    assert(!online && !routes && !loseEnd);
+    const connect = options.connect;
+    const missed = new Set();
+    options.connect = (opts) => {
+      if (missed.has(opts.config.role)) return connect(opts);
+      missed.add(opts.config.role);
+      assert(opts.config.firstContactRetry);
+      const timer = setTimeout(() => opts.onClose("NO_DIRECT_PATH"), 150);
+      return { close: () => clearTimeout(timer) };
+    };
+  }
   let lost = false;
   if (loseEnd) {
     assert(file && !repeat && !routes);
@@ -256,7 +269,7 @@ async function smoke() {
   );
   await click(guest, "confirm");
   if (online) {
-    for (let i = 0; i < 55; i++) {
+    for (let i = 0; i < 62; i++) {
       if (await run(host, item("allow") + "?.offsetWidth")) break;
       if (
         [host, guest].some(
@@ -318,7 +331,9 @@ async function smoke() {
   const attempts = [host, guest].map(
     (w) => JSON.parse(w.stats.report()).attempts,
   );
-  if (!routes) assert.deepEqual(attempts, [1, 1]);
+  if (retryContact) assert.deepEqual(attempts, [2, 2]);
+  else if (online) assert(attempts.every((n) => n === 1 || n === 2));
+  else if (!routes) assert.deepEqual(attempts, [1, 1]);
   function noFurtherSearch() {
     assert.deepEqual(
       [host, guest].map((w) => JSON.parse(w.stats.report()).attempts),
