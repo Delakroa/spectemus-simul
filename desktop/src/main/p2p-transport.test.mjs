@@ -400,3 +400,30 @@ test("no path times out once; retry starts an independent probe", async (t) => {
   assert.equal(second.sent.length, 1);
   assert.equal(first.sent.length, 0);
 });
+
+test("discovery is constrained to the preflight subset, without any implicit fallback", async (t) => {
+  for (const signals of [
+    [SIGNAL[1]],
+    [],
+    ["wss://unlisted.invalid"],
+    [SIGNAL[1], "wss://other.invalid"],
+  ]) {
+    const access = {
+      check: async () => ({
+        addresses: route.addresses,
+        deadline: 9999999999999,
+        signals,
+      }),
+    };
+    const x = setup(t, { access });
+    await tick();
+    if (signals.length === 1 && signals[0] === SIGNAL[1]) {
+      assert.deepEqual(x.options.relayConfig.urls, [SIGNAL[1]]);
+      assert.deepEqual(x.options.rtcConfig.iceServers, [{ urls: STUN }]);
+      assert.deepEqual(x.options.turnConfig, []);
+    } else {
+      assert.equal(x.options, undefined);
+      assert(x.calls.includes("DENIED"));
+    }
+  }
+});

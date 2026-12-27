@@ -333,3 +333,85 @@ test("continuous room recovers while idle but never waits forever for a lost pee
   for (const side of [b.host, b.guest])
     assert.equal(side.snapshot().connection.phase, "RECOVERY_TIMEOUT");
 });
+
+test("route approval is local, one-use and scoped to the exact recovery and path", async (t) => {
+  const b = await setup(t, true, true);
+  const path = "first-route",
+    newPath = "second-route",
+    third = "third-route";
+  for (const w of b.pair()) assert(w.authorizePath(path));
+  b.admit(true);
+  b.drop();
+  b.advance(750);
+  const [h, g] = b.pair();
+  assert(h.authorizePath(path));
+  assert(!g.authorizePath(newPath));
+  assert(g.closed);
+  const request = b.guest.snapshot().connection.routeRequestId;
+  assert(request);
+  assert(!JSON.stringify(b.states).includes(newPath));
+  assert(!b.host.confirmRoute(request));
+  assert(!b.guest.confirmRoute("old-click"));
+  assert.equal(b.wires.guest.length, 2);
+  assert(b.guest.confirmRoute(request));
+  assert(!b.guest.confirmRoute(request));
+  assert(!g.authorizePath(path));
+  assert(!b.pair()[1].authorizePath(third));
+  const next = b.guest.snapshot().connection.routeRequestId;
+  assert.notEqual(next, request);
+  assert(!b.guest.confirmRoute(request));
+  assert(b.guest.confirmRoute(next));
+  assert(b.pair()[1].authorizePath(third));
+  b.admit();
+  await b.send();
+  b.drop();
+  b.advance(750);
+  assert(b.pair()[1].authorizePath(third));
+  assert(!b.guest.snapshot().connection.routeRequestId);
+});
+test("waiting for Windows approval never extends recovery, overrides leave or starts another search", async (t) => {
+  for (const mode of ["timeout", "leave"])
+    await t.test(mode, async (t) => {
+      const b = await setup(t, true, true);
+      assert(b.pair()[0].authorizePath("A"));
+      b.admit(true);
+      b.drop();
+      b.advance(750);
+      assert(!b.pair()[0].authorizePath("B"));
+      const request = b.host.snapshot().connection.routeRequestId;
+      assert(request);
+      if (mode === "leave") b.host.stop();
+      b.advance(60001);
+      assert.equal(
+        b.host.snapshot().connection.phase,
+        mode === "leave" ? "OFF" : "RECOVERY_TIMEOUT",
+      );
+      assert(!b.host.confirmRoute(request));
+      assert.equal(b.wires.host.length, 2);
+    });
+});
+test("disabling auto search also disables recovery between movies", async (t) => {
+  const b = await setup(t, false, true);
+  b.admit(true);
+  b.drop();
+  b.advance(61000);
+  for (const side of ["host", "guest"]) {
+    assert.equal(b.wires[side].length, 1);
+    assert.equal(
+      b[side].snapshot().connection.phase,
+      side === "host" ? "LINK_LOST" : "ROUTE_CHANGED",
+    );
+  }
+});
+
+test("the original approved path is still valid when restored before confirmation", async (t) => {
+  const b = await setup(t, true, true);
+  assert(b.pair()[0].authorizePath("A"));
+  b.admit(true);
+  b.drop();
+  b.advance(750);
+  assert(!b.pair()[0].authorizePath("B"));
+  assert(b.host.confirmRoute(b.host.snapshot().connection.routeRequestId));
+  assert(b.pair()[0].authorizePath("A"));
+  b.admit();
+});

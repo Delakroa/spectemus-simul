@@ -78,9 +78,33 @@ async function currentPath({ path, interfaces, platform, requireVpn }, signal) {
 
 async function resolveTargets(session, nodes, signal) {
   const results = await Promise.all(
-    nodes.map(async ({ hostname }) => {
-      const { endpoints } = await session.resolveHost(hostname);
+    nodes.map(async ({ hostname }, index) => {
+      // STUN (index 0) is mandatory. A missing optional WSS name must
+      // disappear from BOTH the client configuration and the network policy.
+      let reply, timer;
+      try {
+        const lookup = session.resolveHost(hostname);
+        // Optional discovery must leave time for path checks before the
+        // global deadline. A late answer cannot add an unverified endpoint.
+        reply =
+          index === 0
+            ? await lookup
+            : await Promise.race([
+                lookup,
+                new Promise((resolve) => {
+                  timer = setTimeout(() => resolve({ endpoints: [] }), 2000);
+                }),
+              ]);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (index > 0) return [];
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
       signal.throwIfAborted();
+      const { endpoints } = reply;
+      if (index > 0 && Array.isArray(endpoints) && !endpoints.length) return [];
       requirePath(
         Array.isArray(endpoints) && endpoints.length && endpoints.length <= 12,
       );
@@ -118,14 +142,16 @@ async function checkTargets({ addresses, results }, base, path, signal) {
       }),
     );
   }
-  requirePath(results.every((group) => group.some((ip) => reachable.has(ip))));
-  return addresses.map((ip) => reachable.get(ip) ?? null);
+  const usable = results.map((group) => group.some((ip) => reachable.has(ip)));
+  requirePath(usable[0] && usable.slice(1).some(Boolean));
+  return { paths: addresses.map((ip) => reachable.get(ip) ?? null), usable };
 }
 
 export function createRouteObserver({
   network,
   session,
   requireVpn = false,
+  authorizePath,
   platform = process.platform,
   path = systemPath(platform),
   interfaces = networkInterfaces,
@@ -134,20 +160,63 @@ export function createRouteObserver({
   const options = { path, interfaces, platform, requireVpn };
   const controller = new AbortController();
   const { signal } = controller;
-  let previous, targets, pending, peer, peerRoute;
+  let previous,
+    targets,
+    pending,
+    peer,
+    peerRoute,
+    endDiscovery,
+    signals,
+    direct = false;
 
-  async function inspect() {
-    const start = await currentPath(options, signal);
-    requirePath(!previous || previous.base === start.signature);
+  async function discovery(start) {
     const proxies = await Promise.all(
       nodes.map((url) => session.resolveProxy(url.href)),
     );
     signal.throwIfAborted();
+    if (direct) return;
     requirePath(proxies.every((proxy) => proxy === "DIRECT"));
-    // Retain address observations for this short probe. Monitoring does not
-    // reconnect discovery sockets or require a DNS lookup after peer join.
-    targets ??= await resolveTargets(session, nodes, signal);
-    const destinations = await checkTargets(targets, start, path, signal);
+    if (!targets) {
+      // Proxy selection can outlive an adapter switch. Do not start DNS
+      // from the old observation in that case.
+      if (platform === "win32") {
+        requirePath(
+          (await currentPath(options, signal)).signature === start.signature,
+        );
+      }
+      targets = await resolveTargets(session, nodes, signal);
+    }
+    const { paths, usable } = await checkTargets(targets, start, path, signal);
+    if (!direct)
+      signals ??= nodes
+        .slice(1)
+        .filter((_, i) => usable[i + 1])
+        .map((url) => url.origin);
+    return paths;
+  }
+  async function inspect() {
+    const start = await currentPath(options, signal);
+    requirePath(!previous || previous.base === start.signature);
+    // On Windows a tunnel cannot be reliably identified from the adapter name.
+    // Check continuity in main BEFORE Chrome can resolve proxies or DNS.
+    // Only a new wire needs the room controller's consent. The same
+    // pinned path remains checked for a final leave after local withdrawal.
+    if (!previous && platform === "win32" && authorizePath)
+      requirePath(authorizePath(start.signature) === true);
+    let paths;
+    if (!direct) {
+      // An in-flight monitor must not keep depending on retired WSS
+      // endpoints after DIRECT. Still verify the base and the peer below.
+      const retired = new Promise((resolve) => {
+        endDiscovery = resolve;
+      });
+      try {
+        paths = await Promise.race([discovery(start), retired]);
+      } finally {
+        endDiscovery = undefined;
+      }
+    }
+    signal.throwIfAborted();
     if (peer) {
       const current = await path(peer, signal);
       requirePath(
@@ -160,9 +229,11 @@ export function createRouteObserver({
     }
     const end = await currentPath(options, signal);
     requirePath(start.signature === end.signature);
-    const signature = createHash("sha256")
-      .update(JSON.stringify([end.signature, destinations]))
-      .digest("hex");
+    const signature = direct
+      ? previous.all
+      : createHash("sha256")
+          .update(JSON.stringify([end.signature, paths]))
+          .digest("hex");
     requirePath(!previous || signature === previous.all);
     previous = { base: end.signature, all: signature };
     return {
@@ -210,15 +281,33 @@ export function createRouteObserver({
       });
     return pending;
   }
-  return { observeRoute, close };
+  return {
+    observeRoute,
+    close,
+    signals() {
+      return previous && !signal.aborted ? signals : undefined;
+    },
+    peerOnly() {
+      if (signal.aborted || !previous || !peerRoute || !peer) return false;
+      direct = true;
+      endDiscovery?.();
+      return true;
+    },
+  };
 }
 
 // Main-process composition only. Do not spread an IPC request over this API.
 export function createRoutedProbeAccess(
   createProbeAccess,
-  { session, network, requireVpn, consent, expiresAt, env },
+  { session, network, requireVpn, consent, expiresAt, env, authorizePath },
+  observe = createRouteObserver,
 ) {
-  const observer = createRouteObserver({ session, network, requireVpn });
+  const observer = observe({
+    session,
+    network,
+    requireVpn,
+    authorizePath,
+  });
   const access = createProbeAccess({
     env,
     consent,
@@ -230,7 +319,13 @@ export function createRoutedProbeAccess(
     return null;
   }
   return {
-    check: access.check,
+    async check(ip) {
+      const result = await access.check(ip);
+      return result && observer.signals()?.length
+        ? { ...result, signals: observer.signals() }
+        : null;
+    },
+    peerOnly: observer.peerOnly,
     close() {
       observer.close();
       access.close();

@@ -32,7 +32,7 @@ export function previewDiagnostics(write = () => {}) {
     lastSample = 0;
   function summary() {
     return {
-      build: "SPS-766",
+      build: "SPS-767",
       protocol: 4,
       platform: process.platform,
       arch: process.arch,
@@ -54,8 +54,18 @@ export function previewDiagnostics(write = () => {}) {
     }
   }
   return {
-    observe({ connection: { phase } }) {
-      if (reasons.has(phase)) {
+    observe({ connection: { phase, routeRequestId } }) {
+      if (phase === "RECOVERING" && routeRequestId) {
+        if (stage !== "WAITING_FOR_NETWORK_APPROVAL") {
+          // A preflight stopped before discovery. Ignore its internal
+          // CLOSED callback and retain the actual reason for pausing.
+          ++generation;
+          if (stage === "SEARCHING" && attempts > 0) attempts--;
+          lastStop = "ROUTE_CHANGED";
+          stage = "WAITING_FOR_NETWORK_APPROVAL";
+          log();
+        }
+      } else if (reasons.has(phase)) {
         if (stage === "STOPPED" && lastStop === phase) return;
         ++generation;
         stage = "STOPPED";

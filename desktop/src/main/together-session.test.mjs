@@ -14,6 +14,9 @@ function setup(t, loadIdentity = createDirectHostIdentity) {
     connect(opts) {
       wires.push(opts);
       return {
+        decide() {},
+        enableMedia() {},
+        post() {},
         close() {
           opts.onClose("CLOSED");
         },
@@ -96,4 +99,34 @@ test("abandoning a pending identity load never opens a wire for the next screen"
   await pending;
   assert.equal(last().role, "guest");
   assert.equal(wires.length, 0);
+});
+
+test("route change cancels a pending send with a pause, not an ACK or a failed movie", async (t) => {
+  const host = setup(t),
+    guest = setup(t);
+  await host.invoke("create", 0, "Host", true);
+  const { id, inviteId } = host.last();
+  await host.invoke("copy", id, inviteId);
+  await guest.invoke("join", 0, host.link(), "Guest", true);
+  await guest.invoke("confirm", guest.last().id, guest.last().reviewId);
+  const h = host.wires[0],
+    g = guest.wires[0];
+  const bind = { kind: "bind", binding: "ab".repeat(32) + "cd".repeat(32) };
+  const frame = (w, data) => w.exchange({ kind: "frame", data });
+  g.exchange(bind);
+  frame(h, frame(g, h.exchange(bind)));
+  await host.invoke("decide", id, host.last().connection.requestId, true);
+  frame(h, frame(g, h.exchange({ kind: "decision" })));
+  const grant = host.last().connection.mediaId;
+  assert(grant && h.permit());
+  const pending = host.invoke("sendPart", id, grant, 0, Uint8Array.of(42));
+  h.onClose("LINK_LOST");
+  assert.deepEqual(await pending, { recovering: true });
+  assert.equal(host.last().connection.phase, "RECOVERING");
+  assert(!h.permit());
+  await host.invoke("leave", id);
+  assert.equal(
+    await host.invoke("sendPart", id, grant, 0, Uint8Array.of(42)),
+    false,
+  );
 });

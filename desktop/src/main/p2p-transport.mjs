@@ -78,14 +78,20 @@ export function startProbe({
   const checkAccess = async (address) => {
     const current = await access.check(address);
     if (closed) return false;
+    const signals = current?.signals ?? (admission ? [] : SIGNAL);
     if (
       !current ||
+      !Array.isArray(signals) ||
+      !signals.length ||
+      signals.length > SIGNAL.length ||
+      !signals.every((url) => SIGNAL.includes(url)) ||
       !Number.isSafeInteger(current.deadline) ||
       current.deadline <= Date.now() ||
       !Array.isArray(current.addresses) ||
       !current.addresses.length ||
       (lease &&
         (lease.deadline !== current.deadline ||
+          JSON.stringify(lease.signals) !== JSON.stringify(signals) ||
           JSON.stringify(lease.addresses) !==
             JSON.stringify(current.addresses)))
     ) {
@@ -93,7 +99,7 @@ export function startProbe({
       return false;
     }
     if (!lease) {
-      lease = current;
+      lease = { ...current, signals };
       // Continuous rooms are revoked by main, not a long (overflowing) JS timer.
       if (lease.deadline !== Number.MAX_SAFE_INTEGER)
         expiry = setTimeout(() => stop("DENIED"), lease.deadline - Date.now());
@@ -345,7 +351,7 @@ export function startProbe({
         maxUsers: 2,
         maxReceiveBytes: 65536,
         password,
-        relayConfig: { urls: [...SIGNAL], warnOnRelayFailure: false },
+        relayConfig: { urls: [...lease.signals], warnOnRelayFailure: false },
         rtcConfig: { iceServers: [{ urls: STUN }] },
         turnConfig: [],
         rtcPolyfill: DirectPeer,

@@ -12,6 +12,10 @@ import { openTogetherWindow } from "../main/together-window.mjs";
 import { openWire } from "../main/p2p-wire.mjs";
 import { createDirectHostIdentity } from "../main/direct-invite.mjs";
 import { createProbeAccess } from "../main/p2p-access.mjs";
+import {
+  createRouteObserver,
+  createRoutedProbeAccess,
+} from "../main/p2p-route.mjs";
 const dir = mkdtempSync(join(tmpdir(), "spectemus-p2p-ui-"));
 // Decode and measure audio normally, but never play test tones on real speakers.
 app.commandLine.appendSwitch("mute-audio");
@@ -40,9 +44,87 @@ async function capture(w, key) {
       (await w.window.webContents.capturePage()).toPNG(),
     );
 }
+// Exercise the real Windows continuity checks and DIRECT handoff without
+// changing this computer's network or allowing any non-loopback discovery.
+function routeBench(changedRole) {
+  let adapter = "original",
+    approved = 0,
+    lookups = 0,
+    blocked = 0;
+  return {
+    change() {
+      adapter = "replacement";
+    },
+    counts() {
+      return { approved, lookups, blocked };
+    },
+    access(role, env, lease, authorizePath, addresses) {
+      const name = () => (role === changedRole ? adapter : "stable");
+      let direct = false;
+      const options = {
+        network: {
+          STUN: "stun:stun.example.invalid:3478",
+          SIGNAL: [
+            "wss://missing.example.invalid",
+            "wss://signal.example.invalid",
+          ],
+        },
+        platform: "win32",
+        authorizePath,
+        interfaces: () => ({ [name()]: [{ address: "10.1.1.4" }] }),
+        path: async (ip) =>
+          ip.includes(":") ? null : { name: name(), source: "10.1.1.4" },
+        session: {
+          resolveProxy: async () => {
+            if (direct) blocked++;
+            if (role === changedRole) lookups++;
+            return direct ? "PROXY blocked" : "DIRECT";
+          },
+          resolveHost: async (host) => {
+            if (direct) blocked++;
+            if (role === changedRole) lookups++;
+            if (host.startsWith("missing.")) throw Error("DNS");
+            return { endpoints: [{ family: "ipv4", address: "1.0.0.1" }] };
+          },
+        },
+      };
+      const access = createRoutedProbeAccess(
+        (opts) => createProbeAccess({ ...opts, lease }),
+        { ...options, env, consent: true, expiresAt: lease.hardDeadline },
+        (opts) => createRouteObserver({ ...options, ...opts }),
+      );
+      return {
+        async check(peer) {
+          const result = await access.check(peer ? "10.1.1.7" : undefined);
+          if (!result) return null;
+          assert.deepEqual(result.signals, [options.network.SIGNAL[1]]);
+          return { ...result, addresses, signals: [net.signal] };
+        },
+        peerOnly() {
+          direct = access.peerOnly();
+          if (direct) approved++;
+          return direct;
+        },
+        close() {
+          access.close();
+        },
+      };
+    },
+  };
+}
 async function smoke() {
   await app.whenReady();
   const file = process.argv.includes("--file");
+  const liveRoute = process.argv.includes("--route-live");
+  const changeHost = process.argv.includes("--route-host");
+  const repeat = process.argv.includes("--repeat");
+  assert(
+    !liveRoute || (file && !repeat),
+    "--route-live requires --file without --repeat",
+  );
+  const routes =
+    (process.argv.includes("--route") || liveRoute) &&
+    routeBench(changeHost ? "host" : "guest");
   const fixtures = file && createClipFixtures(dir, 18);
   net = await localNetwork();
   const page = await buildWire({ dir, local: net });
@@ -58,19 +140,27 @@ async function smoke() {
       openWire(opts, {
         page,
         origins: [net.signal],
-        accessForSession: (_session, lease) =>
-          createProbeAccess({
-            env: opts.env,
-            consent: true,
-            lease,
-            expiresAt: lease.hardDeadline,
-            observeRoute: () => ({
-              verified: true,
-              signature: "bench",
-              vpn: false,
-              addresses,
-            }),
-          }),
+        accessForSession: (_session, lease, authorizePath) =>
+          routes
+            ? routes.access(
+                opts.config.role,
+                opts.env,
+                lease,
+                authorizePath,
+                addresses,
+              )
+            : createProbeAccess({
+                env: opts.env,
+                consent: true,
+                lease,
+                expiresAt: lease.hardDeadline,
+                observeRoute: () => ({
+                  verified: true,
+                  signature: "bench",
+                  vpn: false,
+                  addresses,
+                }),
+              }),
       }),
   };
   host = openTogetherWindow({
@@ -111,7 +201,51 @@ async function smoke() {
   await click(host, "allow");
   await visible(host, "broadcast");
   await capture(host, "ready");
-  const repeat = process.argv.includes("--repeat");
+  const changed = changeHost ? host : guest;
+  async function changePath() {
+    assert.equal(routes.counts().approved, 2);
+    const before = routes.counts().lookups;
+    routes.change();
+    await visible(changed, "confirmRoute");
+    assert.equal(JSON.parse(changed.stats.report()).lastStop, "ROUTE_CHANGED");
+    assert(await run(changed, "!document.fullscreenElement"));
+    assert.equal(
+      JSON.parse(changed.stats.report()).stage,
+      "WAITING_FOR_NETWORK_APPROVAL",
+    );
+    assert.equal(routes.counts().lookups, before);
+    console.log(
+      "New interface: waiting for explicit approval before proxy or DNS.",
+    );
+    await click(changed, "confirmRoute");
+    await until(
+      host,
+      "document.body.innerText.includes('Прямая связь')",
+      "host rejoined",
+    );
+    await until(
+      guest,
+      "document.body.innerText.includes('Прямая связь')",
+      "guest rejoined",
+    );
+    await visible(guest, "sound");
+    assert.equal(routes.counts().approved, 4);
+    assert.equal(JSON.parse(changed.stats.report()).lastStop, "ROUTE_CHANGED");
+    assert(routes.counts().lookups > before);
+    assert.equal(routes.counts().blocked, 0);
+    console.log("Same room: both peers re-admitted on the confirmed path.");
+  }
+  if (routes && !liveRoute) await changePath();
+  const attempts = [host, guest].map(
+    (w) => JSON.parse(w.stats.report()).attempts,
+  );
+  if (!routes) assert.deepEqual(attempts, [1, 1]);
+  function noFurtherSearch() {
+    assert.deepEqual(
+      [host, guest].map((w) => JSON.parse(w.stats.report()).attempts),
+      attempts,
+    );
+  }
   if (repeat) {
     assert(file);
     await click(host, "broadcast");
@@ -164,7 +298,7 @@ async function smoke() {
       await wait(67000);
       console.log("67 seconds idle");
     }
-    assert.equal(JSON.parse(host.stats.report()).attempts, 1);
+    noFurtherSearch();
     await visible(host, "choose");
   }
   if (file) {
@@ -234,6 +368,29 @@ async function smoke() {
     );
   }
   await capture(guest, "watch");
+  if (liveRoute) {
+    // Model only the DOM fullscreen boundary. Keep the system desktop untouched.
+    await run(
+      changed,
+      `(()=>{
+      let expanded = document.getElementById('movie');
+      Object.defineProperty(document,'fullscreenElement',{get:()=>expanded});
+      document.exitFullscreen=async()=>{expanded=null};
+    })()`,
+    );
+    await changePath();
+
+    assert(await run(host, "!!document.querySelector('#localPreview video')"));
+    await until(
+      guest,
+      "el('video').currentTime>1 && !el('video').paused && el('video').getVideoPlaybackQuality().totalVideoFrames>8 && el('video').webkitAudioDecodedByteCount>0",
+      "resumed",
+    );
+    console.log(
+      "Same movie resumed: playing, frames and audio decoded after route approval.",
+    );
+  }
+  if (routes) assert.equal(routes.counts().blocked, 0);
   await capture(host, "host");
   assert(
     await run(
@@ -262,8 +419,7 @@ async function smoke() {
       "document.querySelector('video').ended && document.querySelector('video').currentTime>17",
       "full second movie",
     );
-    assert.equal(JSON.parse(host.stats.report()).attempts, 1);
-    assert.equal(JSON.parse(guest.stats.report()).attempts, 1);
+    noFurtherSearch();
     for (const side of [host, guest])
       assert.equal(JSON.parse(side.stats.report()).completedTransfers, 2);
     await until(
@@ -271,10 +427,17 @@ async function smoke() {
       "document.querySelector('#monitorVideo').ended && document.querySelector('#monitorVideo').currentTime>17",
       "full second monitor",
     );
-    console.log("Second clip played to the end. One admission and two movies.");
+    console.log("Second clip played to the end. No new search between movies.");
   }
   await click(host, "leave");
   await visible(host, "create");
+  for (
+    let i = 0;
+    i < 35 && JSON.parse(guest.stats.report()).lastStop !== "PEER_LEFT";
+    i++
+  )
+    await wait(50);
+  assert.equal(JSON.parse(guest.stats.report()).lastStop, "PEER_LEFT");
   await click(guest, "leave");
   await visible(guest, "join");
   await click(guest, "create");

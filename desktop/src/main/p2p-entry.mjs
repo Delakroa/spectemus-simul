@@ -68,7 +68,7 @@ function controller({
       false,
     );
   }
-  function launch(session, config, bind, resuming) {
+  function launch(session, config, bind, resuming, approvedPath) {
     const run = { session };
     const { lease } = session;
     function active() {
@@ -84,6 +84,46 @@ function controller({
     connection = { phase: resuming ? "RECOVERING" : "SEARCHING" };
     notify();
     if (current !== run) return;
+    // Only the OS observer in main supplies this value. Never send the
+    // signature or the adapter details to either renderer or the peer.
+    function authorizePath(signature) {
+      if (current !== run || !lease.active() || !signature) return false;
+      if (
+        !session.path ||
+        session.path === signature ||
+        approvedPath === signature
+      ) {
+        session.path = signature;
+        return true;
+      }
+      if (!resuming || !together || connection.phase !== "RECOVERING")
+        return false;
+      // Discard the failed wire. A click authorizes exactly this snapshot;
+      // the new wire re-reads the path before doing any external lookup.
+      const requestId = randomUUID();
+      const waiting = {
+        session,
+        confirmRoute(id) {
+          if (
+            current !== waiting ||
+            id !== requestId ||
+            !lease.active() ||
+            !roomOpen() ||
+            current !== waiting
+          )
+            return false;
+          // The user may have re-enabled their previous VPN. Pin only
+          // the route we actually observe, never a third path.
+          launch(session, config, bind, true, signature);
+          return true;
+        },
+      };
+      current = waiting;
+      connection = { phase: "RECOVERING", routeRequestId: requestId };
+      notify();
+      run.wire?.close();
+      return false;
+    }
     function onClose(reason) {
       if (current !== run) return;
       const declined = connection.phase === "DECLINED";
@@ -216,6 +256,7 @@ function controller({
     }
     try {
       run.wire = connect({
+        authorizePath,
         config: together ? { ...config, continuous: true } : config,
         lease,
         env,
@@ -231,6 +272,7 @@ function controller({
   }
   return {
     active: () => !!current,
+    confirmRoute: (id) => current?.confirmRoute?.(id) ?? false,
     send: (...args) => current?.media?.send(...args) ?? false,
     appended: (...args) => current?.media?.appended(...args) ?? false,
     failVideo(id) {
@@ -288,6 +330,7 @@ export function createHostEntry(options) {
   roomState = room.snapshot();
   return {
     start: room.start,
+    confirmRoute: session.confirmRoute,
     issue: room.issue,
     revoke: room.revoke,
     copy: room.copy,
@@ -344,6 +387,7 @@ export function createGuestEntry(options) {
   }
   return {
     snapshot,
+    confirmRoute: session.confirmRoute,
     appended: session.appended,
     failVideo: session.failVideo,
     preview(link, name) {

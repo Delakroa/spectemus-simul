@@ -72,12 +72,28 @@ export function createTogetherSession({
     }
     if (cmd === "failVideo" && args.length === 1)
       return entry.failVideo(args[0]);
+    if (
+      cmd === "confirmRoute" &&
+      args.length === 1 &&
+      typeof args[0] === "string"
+    )
+      return entry.confirmRoute(args[0]);
     if (run.role === "host") {
       if (cmd === "copy" && args.length === 1) return entry.copy(args[0]);
       if (cmd === "qr" && args.length === 1) return entry.qr(args[0]);
       if (cmd === "decide" && args.length === 2) return entry.decide(...args);
-      if (cmd === "sendPart" && (args.length === 3 || args.length === 4))
-        return entry.sendPart(...args);
+      if (cmd === "sendPart" && (args.length === 3 || args.length === 4)) {
+        const receipt = await entry.sendPart(...args);
+        // The rejected send can reach the player before React commits the
+        // recovery screen. This is a pause signal, never an acknowledgement.
+        if (
+          !receipt &&
+          active === run &&
+          entry.snapshot().connection.phase === "RECOVERING"
+        )
+          return { recovering: true };
+        return receipt;
+      }
       if (cmd === "retry" && !args.length) {
         wait(run);
         return true;

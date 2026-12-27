@@ -108,7 +108,8 @@ function Lobby() {
         </p>
         <label className="recover">
           <input ref={recover} type="checkbox" defaultChecked />
-          При обрыве показа повторять поиск автоматически
+          Пока комната открыта, при обрыве связи снова обращаться к узлам поиска и STUN, даже между
+          видео
         </label>
       </section>
     </div>
@@ -270,6 +271,20 @@ function Room({ room, leave }: { room: RoomState; leave: () => void }) {
     admitted = c.phase === "ADMITTED",
     recovering = c.phase === "RECOVERING";
   const [title, hint, failed] = nextStep(room);
+  useLayoutEffect(() => {
+    if (!recovering || !c.routeRequestId) return;
+    // The approval and Leave buttons live outside the fullscreen player.
+    const reveal = () => {
+      if (document.fullscreenElement?.id === "movie") {
+        void document.exitFullscreen().catch(() => {});
+      } else {
+        document.getElementById("confirmRoute")?.scrollIntoView({ block: "nearest" });
+      }
+    };
+    document.addEventListener("fullscreenchange", reveal);
+    reveal();
+    return () => document.removeEventListener("fullscreenchange", reveal);
+  }, [recovering, c.routeRequestId]);
   const review = room.phase === "review";
   const comparing = c.phase === "PENDING" || c.phase === "WAITING";
   const invite =
@@ -385,7 +400,24 @@ function Room({ room, leave }: { room: RoomState; leave: () => void }) {
                 )}
               </div>
             )}
-            {recovering && (
+            {recovering && c.routeRequestId && (
+              <div role="alert">
+                <h2>Сеть изменилась. Поиск приостановлен</h2>
+                <p>
+                  Если вы использовали VPN, убедитесь, что он подключён. При продолжении узлы поиска
+                  и STUN увидят ваш текущий IP. На восстановление есть минута с момента обрыва. Если
+                  не хотите продолжать, выйдите из комнаты.
+                </p>
+                <button
+                  className="button button--primary"
+                  id="confirmRoute"
+                  onClick={() => void call("confirmRoute", id, c.routeRequestId)}
+                >
+                  Продолжить в новой сети
+                </button>
+              </div>
+            )}
+            {recovering && !c.routeRequestId && (
               <p role="status">
                 {title}. {hint}
               </p>
