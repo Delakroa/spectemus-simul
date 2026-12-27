@@ -1,4 +1,6 @@
 import { createHostEntry, createGuestEntry } from "./p2p-entry.mjs";
+import { randomUUID } from "node:crypto";
+import { validMessage } from "./p2p-conversation.mjs";
 import { validGuestName } from "./p2p-admission.mjs";
 
 // A single trusted window can own either role. Closing invalidates every pending
@@ -9,6 +11,7 @@ export function createTogetherSession({
   writeClipboard,
   send,
   deliver,
+  conversation,
   stats,
 }) {
   let active,
@@ -26,11 +29,37 @@ export function createTogetherSession({
     const options = {
       env: { SPECTEMUS_P2P_PROBE: "1" },
       together: true,
-      connect: (opts) => stats.connect(connect, opts),
+      connect(opts) {
+        const channel = (run.channel = {
+          id: randomUUID(),
+          permit: opts.permit,
+        });
+        const wire = stats.connect(connect, {
+          ...opts,
+          onConversation(kind, data) {
+            if (
+              active === run &&
+              run.channel === channel &&
+              opts.permit() &&
+              validMessage(kind, data)
+            )
+              conversation?.(channel.id, kind, data);
+          },
+        });
+        channel.send = wire.converse;
+        return wire;
+      },
       publish(state) {
         if (active !== run) return;
         stats.observe(state);
-        send({ role, id: run.id, name, ...state });
+        send({
+          role,
+          id: run.id,
+          name,
+          ...state,
+          socialId:
+            state.connection.phase === "ADMITTED" ? run.channel?.id : undefined,
+        });
       },
       deliver(...args) {
         if (active === run) deliver(...args);
@@ -66,6 +95,23 @@ export function createTogetherSession({
     const run = active;
     if (!run || id !== run.id) return false;
     const entry = run.entry;
+    if (cmd === "chat" || cmd === "voice") {
+      const ch = run.channel;
+      if (
+        args.length !== 2 ||
+        !ch ||
+        ch.id !== args[0] ||
+        !ch.permit() ||
+        !validMessage(cmd, args[1])
+      )
+        return false;
+      return (
+        (await ch.send?.(cmd, args[1])) === true &&
+        active === run &&
+        ch === run.channel &&
+        ch.permit()
+      );
+    }
     if (cmd === "leave" && !args.length) {
       leave();
       return true;
@@ -118,5 +164,15 @@ export function createTogetherSession({
     }
     return false;
   }
-  return { invoke, leave, idle: () => !active };
+  return {
+    invoke,
+    leave,
+    idle: () => !active,
+    admitted: (id, socialId) =>
+      !!active &&
+      active.id === id &&
+      !!active.channel &&
+      active.channel.id === socialId &&
+      active.channel.permit(),
+  };
 }

@@ -1,11 +1,14 @@
 // Account for encoded input until Chromium reports that the corresponding
 // history is gone. Keep one second of overlap for partial WebM clusters.
-function createPlaybackWindow() {
+function createPlaybackWindow(full = false) {
   const parts = [];
   let retained = 0;
   return {
     reserve(bytes) {
-      if (retained + bytes > 3 * 1024 * 1024 || parts.length >= 192)
+      if (
+        retained + bytes > (full ? 16 : 3) * 1024 * 1024 ||
+        parts.length >= (full ? 576 : 192)
+      )
         throw Error("BUFFER_LIMIT");
       retained += bytes;
     },
@@ -37,6 +40,24 @@ function directReserve(ranges, position) {
   return 0;
 }
 
+// A sealed short hole in the ordered WebM timeline cannot refill. Play
+// the remaining frames first. Never jump to the live edge or over a long gap.
+function directGap(ranges, position, end) {
+  if (position <= 0 || !Number.isFinite(position)) return;
+  for (let i = 1; i < ranges.length; i++) {
+    const before = ranges.end(i - 1),
+      after = ranges.start(i);
+    if (position < ranges.start(i - 1) || position >= after) continue;
+    if (
+      after - before > 0.75 ||
+      after <= before ||
+      (!end && ranges.end(i) - after < 0.6)
+    )
+      return;
+    if (position >= before - 0.045) return after + 0.001;
+    if (before - position < 2) return "drain";
+  }
+}
 function createDirectBuffer() {
   let target = 1.65;
   let catchUp = false;
@@ -261,8 +282,12 @@ function createDirectPlayer(api, el) {
   }
   function update(r) {
     if (r !== run || !r.hasMedia || video.ended) return;
+    const gap = directGap(video.buffered, video.currentTime, r.end);
+    if (typeof gap === "number" && !video.seeking && !r.blocked) {
+      video.currentTime = gap;
+    }
     const ahead = directReserve(video.buffered, video.currentTime);
-    const policy = r.policy(ahead, r.end);
+    const policy = r.policy(ahead, r.end || gap === "drain");
     const { target } = policy;
     const rate =
       !target && !r.end && r.syncRate !== undefined ? r.syncRate : policy.rate;
@@ -437,7 +462,7 @@ function createDirectPlayer(api, el) {
       options.signal,
       () => run === r && r.playing && !r.blocked && !r.end && r.hasMedia,
     );
-    for (const event of ["timeupdate", "waiting", "resize"])
+    for (const event of ["timeupdate", "waiting", "resize", "seeked"])
       video.addEventListener(event, () => update(r), options);
     video.addEventListener(
       "error",
@@ -467,7 +492,7 @@ function createDirectPlayer(api, el) {
       },
       options,
     );
-    r.history = createPlaybackWindow();
+    r.history = createPlaybackWindow(api.waitForEnd);
     status.textContent = "Ждём запуска видео у хоста";
   }
   return { dispose, authorize };

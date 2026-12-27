@@ -51,7 +51,7 @@ function controller({
     const session = {
       recover,
       role: config.role,
-      budget: createVideoBudget(undefined, together),
+      budget: createVideoBudget(undefined, together, together ? 5 : 3),
       attempts: 0,
     };
     const waitForInvite = together && config.role === "host";
@@ -442,7 +442,7 @@ export function createGuestEntry(options) {
       try {
         const { hostFingerprint, expiresAt, mediaVersion } =
           parseP2pInvitation(link);
-        if ((mediaVersion === 4) !== !!options.together)
+        if (mediaVersion !== (options.together ? 5 : undefined))
           return reset("incompatible");
         clearTimeout(timer);
         pending = { id: randomUUID(), link, name, hostFingerprint };

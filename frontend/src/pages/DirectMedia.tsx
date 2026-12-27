@@ -91,6 +91,17 @@ export function DirectMedia({ room }: { room: RoomState }) {
             </div>
           </div>
           <div id="controls" hidden>
+            <label className="direct-quality">
+              Качество для гостя
+              <select id="streamQuality" defaultValue="0">
+                <option value="0">Авто · до 1080p</option>
+                {[360, 720, 1080].map((h) => (
+                  <option key={h} value={h}>
+                    {h}p
+                  </option>
+                ))}
+              </select>
+            </label>
             <label htmlFor="seek" id="position">
               Позиция в видео
             </label>

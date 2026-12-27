@@ -9,6 +9,26 @@ function script(name) {
     "utf8",
   );
 }
+test("RC3: drain a short sealed hole without counting a later buffer or skipping a long gap", () => {
+  const gap = runInNewContext(script("player") + ";directGap");
+  const ranges = {
+    length: 2,
+    start: (i) => [28.281, 38.743][i],
+    end: (i) => [38.378, 44.318][i],
+  };
+  assert.equal(gap(ranges, 38.075382), "drain");
+  assert.equal(gap(ranges, 38.378), 38.743 + 0.001);
+  assert.equal(gap(ranges, 38.743), undefined);
+  assert.equal(gap(ranges, 32), undefined);
+  assert.equal(
+    gap({ ...ranges, start: (i) => [28.281, 40][i] }, 38.378),
+    undefined,
+  );
+  assert.equal(
+    gap({ ...ranges, end: (i) => [38.378, 38.99][i] }, 38.378),
+    undefined,
+  );
+});
 function sender(width = 1920, height = 1080) {
   let time = 0;
   const video = { videoWidth: width, videoHeight: height };
@@ -32,6 +52,33 @@ function sender(width = 1920, height = 1080) {
   return { quality, send, video };
 }
 
+test("room: manual HD never invents source pixels; auto climbs, falls, and recovers", () => {
+  let t = 0;
+  const make = runInNewContext(script("quality") + ";createDirectQuality", {
+    performance: { now: () => t },
+  });
+  const q = make({ videoWidth: 1920, videoHeight: 1080 }, true);
+  const happy = () => {
+    for (let i = 0; i < 45; i++) {
+      q.sample({ sentAt: t, capturedAt: t, now: t + 60, size: 82000 });
+      t += 450;
+    }
+  };
+  happy();
+  assert.equal(q.profile.height, 1080);
+  q.stalled(t, t + 670);
+  assert.equal(q.profile.height, 720);
+  assert(q.choose(360));
+  happy();
+  assert.equal(q.profile.height, 360);
+  assert(q.choose(0));
+  happy();
+  assert.equal(q.profile.height, 1080);
+  assert(!q.choose(480));
+  assert(!q.choose("720"));
+  assert(!make({ videoWidth: 1280, videoHeight: 720 }, true).choose(1080));
+  assert(!make({ videoWidth: 720, videoHeight: 1280 }, true).choose(720));
+});
 test("delivery, not a few fast ACKs or a low volume, earns each quality step", () => {
   const { quality, send } = sender();
   assert.equal(quality.profile.height, 360);

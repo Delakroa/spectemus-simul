@@ -9,6 +9,7 @@ export function createClipFixtures(
   duration = 30,
   markTime = false,
   format = "mp4",
+  fullHD = false,
 ) {
   assert(["mp4", "mkv", "mov"].includes(format));
   // Eight large patches encode the source quarter-second independently of
@@ -47,7 +48,10 @@ export function createClipFixtures(
       "-f",
       "lavfi",
       "-i",
-      "testsrc2=size=1280x720:rate=24:duration=" + duration,
+      "testsrc2=size=" +
+        (fullHD ? "1920x1080" : "1280x720") +
+        ":rate=24:duration=" +
+        duration,
       "-f",
       "lavfi",
       "-i",

@@ -98,6 +98,22 @@ function createLocalClip(el, publish) {
         if (!guard()) return;
         clearTimeout(clip.timeout);
         clip.ready = true;
+        const quality = el("streamQuality");
+        if (quality?.options) {
+          for (const option of quality.options) {
+            const h = Number(option.value);
+            option.disabled =
+              h > video.videoHeight || (h * 16) / 9 > video.videoWidth;
+          }
+          if (quality.selectedOptions[0]?.disabled) quality.value = "0";
+          const highest = [...quality.options]
+            .filter((option) => !option.disabled)
+            .at(-1);
+          quality.options[0].textContent =
+            Number(highest?.value) > 0
+              ? "Авто · до " + highest.value + "p"
+              : "Авто";
+        }
         video.hidden = false;
         pause.hidden = true;
         share.hidden = false;

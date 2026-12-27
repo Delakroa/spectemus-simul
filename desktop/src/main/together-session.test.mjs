@@ -6,15 +6,22 @@ import { previewDiagnostics } from "../preview/diagnostics.mjs";
 
 function setup(t, loadIdentity = createDirectHostIdentity) {
   const wires = [],
-    states = [];
+    states = [],
+    received = [];
   let link;
   const room = createTogetherSession({
     loadIdentity,
     stats: previewDiagnostics(),
+    conversation(...values) {
+      received.push(values);
+    },
     connect(opts) {
       wires.push(opts);
       return {
         decide() {},
+        converse(kind, value) {
+          return opts.testSend?.(kind, value) ?? false;
+        },
         enableMedia() {},
         post() {},
         close() {
@@ -32,6 +39,7 @@ function setup(t, loadIdentity = createDirectHostIdentity) {
   t.after(room.leave);
   return {
     wires,
+    received,
     room,
     invoke: room.invoke,
     link: () => link,
@@ -143,10 +151,15 @@ test("no auto retry when disabled, rejected, already bound or cancelled", async 
 test("legacy and expired signed invitations stop before discovery", async (t) => {
   const { invoke, last, wires } = setup(t);
   const identity = createDirectHostIdentity();
-  for (const phase of ["incompatible", "expired"]) {
+  for (const [phase, version] of [
+    ["incompatible"],
+    ["incompatible", 4],
+    ["expired", 5],
+  ]) {
     const issuedAt =
       Math.floor(Date.now() / 1000) - (phase === "expired" ? 1000 : 0);
     const link = identity.createP2pInvitation({
+      mediaVersion: version,
       roomId: Buffer.alloc(16, 1).toString("base64url"),
       issuedAt,
       expiresAt: issuedAt + 600,
@@ -189,8 +202,28 @@ test("route change cancels a pending send with a pause, not an ACK or a failed m
   frame(h, frame(g, h.exchange({ kind: "decision" })));
   const grant = host.last().connection.mediaId;
   assert(grant && h.permit());
+  const socialId = host.last().socialId;
+  assert.ok(socialId && host.room.admitted(id, socialId));
+  assert.equal(
+    await host.invoke("voice", id, grant, new Uint8Array(2048)),
+    false,
+  );
+  h.onConversation("chat", "first");
+  const ack = Promise.withResolvers();
+  let called = false;
+  h.testSend = () => {
+    called = true;
+    return ack.promise;
+  };
+  const message = host.invoke("chat", id, socialId, "outgoing");
+  assert(called);
   const pending = host.invoke("sendPart", id, grant, 0, Uint8Array.of(42));
   h.onClose("LINK_LOST");
+  ack.resolve(true);
+  assert.equal(await message, false);
+  assert.equal(host.room.admitted(id, socialId), false);
+  h.onConversation("chat", "stale");
+  assert.deepEqual(host.received, [[socialId, "chat", "first"]]);
   assert.deepEqual(await pending, { recovering: true });
   assert.equal(host.last().connection.phase, "RECOVERING");
   assert(!h.permit());

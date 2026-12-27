@@ -1,7 +1,7 @@
 import { END, ACK, readPacket } from "../main/p2p-video-packet.mjs";
 
-export const P2P_VERSION = "0.8.0-rc.2";
-export const P2P_BUILD = P2P_VERSION + " · SPS-774";
+export const P2P_VERSION = "0.8.0-rc.3";
+export const P2P_BUILD = P2P_VERSION + " · SPS-775";
 const reasons = new Set([
   "ROUTE_CHANGED",
   "NOT_DIRECT",
@@ -24,6 +24,19 @@ const reasons = new Set([
 
 // Never serialize the room, IPC arguments, WebRTC stats, or a raw error.
 export function previewDiagnostics(write = () => {}) {
+  let screen,
+    route,
+    lastAckMs,
+    sentAt,
+    peakAckMs,
+    speed,
+    bytes = 0,
+    measuredAt;
+  function clearSample() {
+    screen = route = lastAckMs = sentAt = peakAckMs = speed = undefined;
+    bytes = 0;
+    measuredAt = performance.now();
+  }
   let role = "none",
     generation = 0,
     attempts = 0,
@@ -37,7 +50,7 @@ export function previewDiagnostics(write = () => {}) {
   function summary() {
     return {
       build: P2P_BUILD,
-      protocol: 4,
+      protocol: 5,
       platform: process.platform,
       arch: process.arch,
       role,
@@ -45,6 +58,10 @@ export function previewDiagnostics(write = () => {}) {
       attempts,
       lastStop,
       ...(network && { network }),
+      ...(route && { route }),
+      ...(screen && { screen }),
+      ...(lastAckMs !== undefined && { lastAckMs, peakAckMs }),
+      ...(speed !== undefined && { videoKbps: speed }),
       acknowledgements: delivered,
       displayedPrefix: displayed,
       completedTransfers: movies,
@@ -94,7 +111,28 @@ export function previewDiagnostics(write = () => {}) {
       lastStop = "LOCAL_LEAVE";
       log();
     },
+    sample(values) {
+      if (
+        !["ADMITTED", "TRANSFER", "DELIVERED"].includes(stage) ||
+        !Array.isArray(values) ||
+        values.length !== 6
+      )
+        return false;
+      const limits = [4096, 4096, 240, 60000, 10000000, 10000000];
+      for (let i = 0; i < limits.length; i++) {
+        if (
+          !Number.isInteger(values[i]) ||
+          values[i] < 0 ||
+          values[i] > limits[i]
+        )
+          return false;
+      }
+      const [width, height, fps, bufferMs, dropped, waits] = values;
+      screen = { width, height, fps, bufferMs, dropped, waits };
+      return { lastAckMs, peakAckMs, videoKbps: speed };
+    },
     select(next) {
+      clearSample();
       if (next !== "host" && next !== "guest") throw Error("BAD_ROLE");
       role = next;
       generation++;
@@ -105,6 +143,7 @@ export function previewDiagnostics(write = () => {}) {
       log();
     },
     connect(open, options) {
+      clearSample();
       attempts++;
       const current = ++generation;
       network = undefined;
@@ -114,6 +153,20 @@ export function previewDiagnostics(write = () => {}) {
       log();
       const wire = open({
         ...options,
+        onObservation(value) {
+          if (current !== generation) return;
+          if (
+            [
+              "PAIR_CHANGED",
+              "PAIR_UNVERIFIED",
+              "RECHECK_TIMEOUT",
+              "VALIDATION_FAILED",
+              "PEER_LEFT",
+              "TRANSPORT_DOWN",
+            ].includes(value)
+          )
+            route = value;
+        },
         onNetwork(value) {
           if (
             current !== generation ||
@@ -144,11 +197,28 @@ export function previewDiagnostics(write = () => {}) {
           return accepted;
         },
       });
-      function record(bytes) {
-        const part = readPacket(bytes, 4);
+      function record(frame) {
+        const part = readPacket(frame, 4);
         if (!part) return;
         if (part.kind === END) endSeq = part.seq;
-        if (part.kind !== ACK) return;
+        const now = performance.now();
+        if (part.kind !== ACK) {
+          if (part.kind !== END) {
+            if (role === "host") sentAt = now;
+            bytes += part.payload.length;
+            if (now - measuredAt >= 2000) {
+              speed = Math.round((bytes * 8) / (now - measuredAt));
+              measuredAt = now;
+              bytes = 0;
+            }
+          }
+          return;
+        }
+        if (sentAt !== undefined) {
+          lastAckMs = Math.round(now - sentAt);
+          peakAckMs = Math.max(peakAckMs ?? 0, lastAckMs);
+          sentAt = undefined;
+        }
         const first = stage !== "TRANSFER";
         stage = "TRANSFER";
         delivered++;

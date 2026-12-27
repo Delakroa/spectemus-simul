@@ -459,6 +459,13 @@ for (const invalid of [
   assert.equal(validateProbe(invalid), false);
 console.log("[ok] Direct P2P probe schema and invalid fixtures");
 
+const validateChat = ajv.compile(
+  await readJson("schemas/p2p-chat.schema.json"),
+);
+for (const text of ["Привет!", "я".repeat(500)])
+  assertValid(validateChat, text, "P2P chat");
+for (const invalid of ["", "   ", "a".repeat(501), "test\n", { message: "no" }])
+  assert.equal(validateChat(invalid), false);
 const p2pSchema = await readJson("schemas/p2p-invite.schema.json");
 const p2pFixture = await readJson("examples/direct/p2p-invite.json");
 const validateP2p = ajv.compile(p2pSchema);
@@ -474,8 +481,10 @@ for (const extra of [
 ])
   assert.equal(validateP2pHeader({ ...header, ...extra }), false);
 assertValid(validateP2p, p2pFixture, "P2P invite");
+assertValid(validateP2p, { ...p2pFixture, mediaVersion: 5 }, "P2P RC3 invite");
 assertValid(validateP2p, { ...p2pFixture, mediaVersion: 4 }, "P2P room invite");
 for (const extra of [
+  { mediaVersion: 6 },
   { mediaVersion: 3 },
   { mediaVersion: "4" },
   { schemaVersion: 2 },

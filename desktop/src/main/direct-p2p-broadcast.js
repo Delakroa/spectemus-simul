@@ -122,6 +122,7 @@ function createDirectBroadcast(api, el) {
     frameMs = 1000 / 15;
   let id, run, suspended;
   const local = createLocalClip(el, publish);
+  const selector = el("streamQuality");
   const monitor = createHostMonitor(el, api);
   function stopEncoder(r) {
     clearTimeout(r.startup);
@@ -231,7 +232,11 @@ function createDirectBroadcast(api, el) {
         }
         const profile = r.quality?.profile;
         const quality = profile
-          ? "Авто · " + profile.height + "p · до " + profile.fps + " кадр/с · "
+          ? (selector && selector.value !== "0" ? "Выбрано · " : "Авто · ") +
+            profile.height +
+            "p · до " +
+            profile.fps +
+            " кадр/с · "
           : "";
         status.textContent = bytes.length
           ? quality + "Доставлено гостю: " + Math.ceil(r.sent / 1024) + " КиБ"
@@ -333,7 +338,19 @@ function createDirectBroadcast(api, el) {
           },
           { signal: r.events.signal },
         );
-        r.quality = createDirectQuality(clip.video);
+        r.quality = createDirectQuality(clip.video, !!selector);
+        if (selector) {
+          const choose = () => {
+            if (!r.quality.choose(Number(selector.value))) {
+              selector.value = "0";
+              r.quality.choose(0);
+            }
+          };
+          choose();
+          selector.addEventListener("change", choose, {
+            signal: r.events.signal,
+          });
+        }
         if (monitor)
           r.brake = createSourceBrake(
             clip,
@@ -361,7 +378,14 @@ function createDirectBroadcast(api, el) {
       }
       const recorder = (r.recorder = new MediaRecorder(r.stream, {
         mimeType: "video/webm;codecs=vp8,opus",
-        videoBitsPerSecond: 480000,
+        videoBitsPerSecond:
+          selector && clip
+            ? clip.video.videoHeight >= 1080
+              ? 2400000
+              : clip.video.videoHeight >= 720
+                ? 1550000
+                : 640000
+            : 480000,
         audioBitsPerSecond: 48000,
         videoKeyFrameIntervalDuration: 2000,
       }));

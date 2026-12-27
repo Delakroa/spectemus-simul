@@ -298,6 +298,28 @@ test("rechecking the same selected pair holds a frame until fresh success", asyn
   assert.equal(x.sent.length, 1);
   assert.equal(x.calls.at(-1), "DIRECT");
 });
+test("continuous: survive a one second recheck but never send before success", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const report = stats();
+  const x = setup(t, {
+    role: "guest",
+    firstContactRetry: true,
+    report: () => report,
+  });
+  await x.join();
+  report.get("chosen").state = "in-progress";
+  const request = x.dc.onmessage({ data: probe });
+  await tick();
+  for (let i = 0; i < 8; i++) {
+    t.mock.timers.tick(150);
+    await tick();
+    assert.equal(x.sent.length, 0);
+  }
+  report.get("chosen").state = "succeeded";
+  t.mock.timers.tick(150);
+  await request;
+  assert.equal(x.sent.length, 1);
+});
 test("persistent ICE recheck, another endpoint or a route change cannot release the held frame", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const reason of ["timeout", "endpoint", "route", "relay"]) {
