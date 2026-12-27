@@ -400,7 +400,10 @@ export function createGuestEntry(options) {
       if (disposed || session.active()) return;
       if (!validGuestName(name)) return reset("badName");
       try {
-        const { hostFingerprint, expiresAt } = parseP2pInvitation(link);
+        const { hostFingerprint, expiresAt, mediaVersion } =
+          parseP2pInvitation(link);
+        if ((mediaVersion === 4) !== !!options.together)
+          return reset("incompatible");
         clearTimeout(timer);
         pending = { id: randomUUID(), link, name, hostFingerprint };
         phase = "review";
@@ -410,8 +413,8 @@ export function createGuestEntry(options) {
         );
         timer.unref();
         session.notify();
-      } catch {
-        reset("invalid");
+      } catch (error) {
+        reset(error?.message === "P2P_INVITE_INACTIVE" ? "expired" : "invalid");
       }
     },
     confirm(id, recover = false) {

@@ -198,6 +198,12 @@ function nextStep(room: RoomState): readonly [string, string, boolean?] {
       host ? "Создайте новую ссылку и отправьте гостю." : "Попросите у хоста новую ссылку.",
       true,
     ] as const;
+  if (phase === "incompatible")
+    return [
+      "Версии не совпадают",
+      "Установите одинаковую версию Spectemus Simul на оба компьютера. Попросите хоста создать новую ссылку.",
+      true,
+    ];
   if (phase === "invalid" || phase === "badName")
     return [
       "Не удалось открыть приглашение",

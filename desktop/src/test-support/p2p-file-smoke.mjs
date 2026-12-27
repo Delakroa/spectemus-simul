@@ -4,7 +4,13 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 // Bench only. Generate known frames and an identifiable tone, never open user media.
-export function createClipFixtures(dir, duration = 30, markTime = false) {
+export function createClipFixtures(
+  dir,
+  duration = 30,
+  markTime = false,
+  format = "mp4",
+) {
+  assert(["mp4", "mkv", "mov"].includes(format));
   // Eight large patches encode the source quarter-second independently of
   // MediaRecorder and the guest's WebM clock. Only used in the recovery test.
   const marks = markTime
@@ -37,7 +43,7 @@ export function createClipFixtures(dir, duration = 30, markTime = false) {
       "-c:a",
       "aac",
     ]),
-    movie: make("fixture.mp4", [
+    movie: make("fixture." + format, [
       "-f",
       "lavfi",
       "-i",
@@ -57,8 +63,7 @@ export function createClipFixtures(dir, duration = 30, markTime = false) {
       "ultrafast",
       "-c:a",
       "aac",
-      "-movflags",
-      "+faststart",
+      ...(format === "mkv" ? [] : ["-movflags", "+faststart"]),
     ]),
     silent: make("silent.webm", [
       "-f",

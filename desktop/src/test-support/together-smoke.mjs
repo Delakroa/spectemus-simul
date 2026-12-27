@@ -130,7 +130,23 @@ async function smoke() {
     routeBench(changeHost ? "host" : "guest");
   const drift = process.argv.includes("--drift");
   if (drift) assert(file && !repeat && !routes);
-  const fixtures = file && createClipFixtures(dir, drift ? 36 : 18);
+  const format = process.argv.includes("--mkv")
+    ? "mkv"
+    : process.argv.includes("--mov")
+      ? "mov"
+      : "mp4";
+  const sustain = process.argv.includes("--sustain");
+  if (sustain)
+    assert(
+      file &&
+        !repeat &&
+        !routes &&
+        !drift &&
+        !process.argv.includes("--lose-end"),
+    );
+  const fixtures =
+    file &&
+    createClipFixtures(dir, sustain ? 126 : drift ? 36 : 18, false, format);
   net = await localNetwork();
   const page = await buildWire({ dir, local: net });
   const addresses = Object.values(networkInterfaces())
@@ -400,7 +416,7 @@ async function smoke() {
       "!document.querySelector('#localPreview video').paused",
       "resume",
     );
-    console.log("MP4: file selection, pause and resume");
+    console.log(format.toUpperCase() + ": file selection, pause and resume");
   } else await click(host, "broadcast");
   await until(
     guest,
@@ -425,6 +441,54 @@ async function smoke() {
     }
     console.log("Host minus guest, ms:", JSON.stringify(differences));
     assert(Math.max(...differences.map(Math.abs)) < 350);
+    if (sustain) {
+      let last = 0,
+        maxMs = 0,
+        hd = 0;
+      for (let n = 0; n < 27; n++) {
+        await wait(4000);
+        const info = await run(
+          guest,
+          "(()=>{const v=el('video');return [v.currentTime,v.videoHeight,v.webkitAudioDecodedByteCount]})()",
+        );
+        const delta = Math.abs(await sample());
+        assert(
+          info[0] > last + 2 && info[2] > 0 && Number.isFinite(delta),
+          "stalled during sustained viewing",
+        );
+        if (info[1] >= 720) hd++;
+        last = info[0];
+        maxMs = Math.max(maxMs, delta);
+        if (n % 5 === 1) {
+          const metrics = app.getAppMetrics();
+          console.log(
+            "Elapsed / guest height / drift ms / combined working sets MiB",
+            Math.round(last),
+            info[1],
+            delta,
+            Math.round(
+              metrics.reduce((n, m) => n + m.memory.workingSetSize, 0) / 1024,
+            ),
+          );
+        }
+      }
+      console.log(
+        "Sustained playback: HD samples",
+        hd,
+        "of 27, maximum sampled drift ms",
+        maxMs,
+      );
+      assert(maxMs < 550 && hd > 0);
+      await visible(host, "choose");
+      for (const [w, id] of [
+        [host, "monitorVideo"],
+        [guest, "video"],
+      ])
+        assert(
+          await run(w, item(id) + ".ended && " + item(id) + ".currentTime>124"),
+        );
+      noFurtherSearch();
+    }
     if (drift) {
       const guestBehind = process.argv.includes("--delay-guest");
       await run(
