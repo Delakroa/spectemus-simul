@@ -139,7 +139,8 @@ async function smoke() {
     : process.argv.includes("--mov")
       ? "mov"
       : "mp4";
-  const sustain = process.argv.includes("--sustain");
+  const soak = process.argv.includes("--soak");
+  const sustain = soak || process.argv.includes("--sustain");
   if (sustain)
     assert(
       file &&
@@ -150,7 +151,12 @@ async function smoke() {
     );
   const fixtures =
     file &&
-    createClipFixtures(dir, sustain ? 126 : drift ? 36 : 18, false, format);
+    createClipFixtures(
+      dir,
+      soak ? 612 : sustain ? 126 : drift ? 36 : 18,
+      false,
+      format,
+    );
   // Opt in explicitly. Never send real media or use external nodes in CI.
   const online = process.argv.includes("--public-rendezvous");
   if (online) assert(!file && !routes && !repeat && !process.env.CI);
@@ -503,9 +509,11 @@ async function smoke() {
     assert(Math.max(...differences.map(Math.abs)) < 350);
     if (sustain) {
       let last = 0,
+        audioBytes = 0,
         maxMs = 0,
         hd = 0;
-      for (let n = 0; n < 27; n++) {
+      const samples = soak ? 149 : 27;
+      for (let n = 0; n < samples; n++) {
         await wait(4000);
         const info = await run(
           guest,
@@ -513,9 +521,10 @@ async function smoke() {
         );
         const delta = Math.abs(await sample());
         assert(
-          info[0] > last + 2 && info[2] > 0 && Number.isFinite(delta),
+          info[0] > last + 2 && info[2] > audioBytes && Number.isFinite(delta),
           "stalled during sustained viewing",
         );
+        audioBytes = info[2];
         if (info[1] >= 720) hd++;
         last = info[0];
         maxMs = Math.max(maxMs, delta);
@@ -535,7 +544,7 @@ async function smoke() {
       console.log(
         "Sustained playback: HD samples",
         hd,
-        "of 27, maximum sampled drift ms",
+        "of " + samples + ", maximum sampled drift ms",
         maxMs,
       );
       assert(maxMs < 550 && hd > 0);
@@ -545,7 +554,14 @@ async function smoke() {
         [guest, "video"],
       ])
         assert(
-          await run(w, item(id) + ".ended && " + item(id) + ".currentTime>124"),
+          await run(
+            w,
+            item(id) +
+              ".ended && " +
+              item(id) +
+              ".currentTime>" +
+              (fixtures.duration - 2),
+          ),
         );
       noFurtherSearch();
     }

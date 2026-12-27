@@ -105,6 +105,51 @@ function createMonitorAlignment() {
   };
 }
 
+// Chromium can stall at HAVE_CURRENT_DATA for seconds in the middle of
+// a continuous WebM range. Re-prime just this decoder, never seek the
+// host's source file or bridge a hole in the received movie.
+function watchBufferedWait(video, signal, active) {
+  let pending,
+    retryAt = 0;
+  const cancel = () => {
+    if (pending !== undefined) clearTimeout(pending);
+    pending = undefined;
+  };
+  const eligible = () =>
+    !signal.aborted &&
+    active() &&
+    !video.ended &&
+    !video.paused &&
+    !video.seeking &&
+    video.readyState === 2 &&
+    video.currentTime > 0;
+  video.addEventListener(
+    "waiting",
+    () => {
+      if (pending !== undefined || !eligible() || performance.now() < retryAt)
+        return;
+      const position = video.currentTime;
+      pending = setTimeout(() => {
+        pending = undefined;
+        if (!eligible() || Math.abs(video.currentTime - position) > 0.02)
+          return;
+        const { buffered, currentTime } = video;
+        for (let i = 0; i < buffered.length; i++) {
+          if (buffered.start(i) > currentTime) return;
+          if (buffered.end(i) - currentTime < 0.6) continue;
+          retryAt = performance.now() + 4000;
+          video.currentTime = currentTime + 0.001;
+          return;
+        }
+      }, 240);
+    },
+    { signal },
+  );
+  for (const event of ["playing", "pause", "seeking", "ended"])
+    video.addEventListener(event, cancel, { signal });
+  signal.addEventListener("abort", cancel, { once: true });
+}
+
 function createDirectPlayer(api, el) {
   const video = el("video"),
     status = el("movieState");
@@ -387,6 +432,11 @@ function createDirectPlayer(api, el) {
       request: 0,
     });
     const options = { signal: r.events.signal };
+    watchBufferedWait(
+      video,
+      options.signal,
+      () => run === r && r.playing && !r.blocked && !r.end && r.hasMedia,
+    );
     for (const event of ["timeupdate", "waiting", "resize"])
       video.addEventListener(event, () => update(r), options);
     video.addEventListener(

@@ -50,8 +50,16 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: 1.26.0
-      - name: Установить инструменты для проверенной сборки FFmpeg
-        run: brew install gnupg nasm
+      - name: Проверить GnuPG для проверки подписи FFmpeg
+        timeout-minutes: 8
+        run: |
+          if ! command -v gpg; then brew install gnupg; fi
+          gpg --version
+      - name: Подготовить NASM для сборки FFmpeg
+        timeout-minutes: 8
+        run: |
+          brew install nasm
+          nasm -v
       - name: Установить зависимости
         run: pnpm install --frozen-lockfile
       - name: Проверить совместимость безопасных зависимостей

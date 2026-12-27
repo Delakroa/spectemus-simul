@@ -29,7 +29,7 @@ export function createClipFixtures(
   function make(name, args) {
     const file = join(dir, name);
     execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", ...args, file], {
-      timeout: 30000,
+      timeout: duration > 126 ? 105000 : 30000,
     });
     return file;
   }
