@@ -157,6 +157,12 @@ function createDirectBroadcast(api, el) {
         const receipt = monitor
           ? await api.sendPart(r.id, seq, bytes, demo)
           : await api.sendPart(r.id, seq, bytes);
+        if (receipt?.recovering) {
+          // Either the room update or this IPC reply may arrive first.
+          // An old encoder cannot suspend its successor or advance its clock.
+          if (run === r) control.authorize(undefined, true);
+          return;
+        }
         if (!receipt) throw Error();
         if (run !== r) return;
         if (monitor && bytes.length)
@@ -346,7 +352,7 @@ function createDirectBroadcast(api, el) {
     if (!el("broadcast").hidden) void publish();
   };
   window.addEventListener("pagehide", reset);
-  return {
+  const control = {
     dispose() {
       window.removeEventListener("pagehide", reset);
       monitor?.dispose();
@@ -392,4 +398,5 @@ function createDirectBroadcast(api, el) {
       el("movie").hidden = !id;
     },
   };
+  return control;
 }

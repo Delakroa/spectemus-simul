@@ -15,7 +15,7 @@ const preload = fileURLToPath(
 // This isolated, non-visible page is the only renderer with WebRTC access.
 // No UI IPC is registered here and no capability or signing key leaves main.
 export function openWire(
-  { config, exchange, onClose, env, permit, receive, lease },
+  { config, exchange, onClose, env, permit, receive, lease, authorizePath },
   { page = pageFile, origins = network.SIGNAL, accessForSession } = {},
 ) {
   const window = new BrowserWindow({
@@ -53,6 +53,7 @@ export function openWire(
     onClose(reason);
   }
   const session = wc.session;
+  let allowedSignals = [];
   try {
     wc.setWebRTCIPHandlingPolicy("default_public_and_private_interfaces");
     session.setPermissionCheckHandler(() => false);
@@ -70,16 +71,17 @@ export function openWire(
       const allow =
         d.url === url ||
         d.url === script ||
-        origins.some((origin) => d.url === origin + "/");
+        (!ready && allowedSignals.some((origin) => d.url === origin + "/"));
       cb({ cancel: !allow });
     });
     access = accessForSession
-      ? accessForSession(session, lease)
+      ? accessForSession(session, lease, authorizePath)
       : createRoutedProbeAccess(
           (options) => createProbeAccess({ ...options, lease }),
           {
             session,
             network,
+            authorizePath,
             requireVpn: lease.requireVpn,
             consent: true,
             env,
@@ -94,9 +96,21 @@ export function openWire(
       configured = true;
       return config;
     });
-    wc.ipc.handle("wire:check", (e, ip) =>
-      trusted(e) ? access.check(ip) : null,
-    );
+    wc.ipc.handle("wire:check", async (e, ip) => {
+      if (!trusted(e)) return null;
+      const observed = await access.check(ip);
+      if (!observed || !trusted(e)) {
+        allowedSignals = [];
+        return null;
+      }
+      const signals = observed.signals ?? (accessForSession ? origins : []);
+      if (!signals.length || !signals.every((url) => origins.includes(url))) {
+        allowedSignals = [];
+        return null;
+      }
+      if (!ready) allowedSignals = signals;
+      return { ...observed, signals };
+    });
     wc.ipc.handle(
       "wire:permit",
       (e) => trusted(e) && ready && enabled && permit(),
@@ -108,6 +122,9 @@ export function openWire(
     wc.ipc.on("wire:state", (e, code) => {
       if (!trusted(e)) return;
       if (code === "DIRECT") {
+        allowedSignals = [];
+        if (ready || !(access.peerOnly?.() ?? !!accessForSession))
+          return finish("DENIED");
         ready = true;
         return;
       }

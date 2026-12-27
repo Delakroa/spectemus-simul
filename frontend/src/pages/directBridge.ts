@@ -8,7 +8,14 @@ export interface RoomState {
   hostFingerprint?: string;
   secondsLeft?: number;
   roomSecondsLeft?: number;
-  connection: { phase: string; code?: string; name?: string; requestId?: string; mediaId?: string };
+  connection: {
+    phase: string;
+    code?: string;
+    name?: string;
+    requestId?: string;
+    routeRequestId?: string;
+    mediaId?: string;
+  };
 }
 export interface Qr {
   size: number;

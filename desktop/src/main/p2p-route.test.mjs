@@ -318,3 +318,147 @@ test("main owns consent; a disabled check performs no network lookup", () => {
   assert.equal(access, null);
   assert.equal(lookups, 0);
 });
+
+test("after DIRECT only the pinned base and peer matter; losing a discovery route alone is harmless", async () => {
+  const x = setup(),
+    peer = "8.8.8.8";
+  x.routes.set(peer, { ...x.routes.get(V4) });
+  assert.equal(x.peerOnly(), false);
+  const first = await x.observeRoute();
+  assert.equal(x.peerOnly(), false);
+  assert(await x.observeRoute(peer));
+  assert.equal(x.peerOnly(), true);
+  const before = x.calls.proxy.length;
+  x.calls.paths.length = 0;
+  x.routes.delete(server);
+  x.options.session.resolveProxy = async () =>
+    assert.fail("no signalling after DIRECT");
+  assert.deepEqual(await x.observeRoute(peer), first);
+  assert.equal(x.calls.proxy.length, before);
+  assert.deepEqual(x.calls.paths, [V4, V6, peer, V4, V6]);
+  x.routes.set(peer, { name: "utun7", gateway: "alternate" });
+  assert.equal(await x.observeRoute(peer), null);
+  assert.equal(await x.observeRoute(), null);
+  assert(!x.peerOnly());
+});
+test("peer-only still rejects a changed peer, lost base route or lost tunnel", async () => {
+  for (const fault of ["base", "tunnel", "other-peer"]) {
+    const x = setup(),
+      peer = "8.8.8.8";
+    x.routes.set(peer, { ...x.routes.get(V4) });
+    assert(await x.observeRoute(peer));
+    assert(x.peerOnly());
+    if (fault === "base")
+      x.routes.set(V4, { name: "utun7", gateway: "changed" });
+    if (fault === "tunnel")
+      for (const ip of x.routes.keys()) x.routes.set(ip, { name: "en0" });
+    assert.equal(
+      await x.observeRoute(fault === "other-peer" ? "8.8.4.4" : peer),
+      null,
+    );
+  }
+});
+test("Windows recovery cannot start external lookups on a different adapter or address", async () => {
+  let expected;
+  const authorizePath = (signature) => {
+    expected ??= signature;
+    return signature === expected;
+  };
+  const again = (name, ip) =>
+    setup({
+      platform: "win32",
+      authorizePath,
+      interfaces: () => ({ [name]: [addr(ip), addr("fd00::7")] }),
+      path: async () => ({ name, source: ip }),
+    });
+  assert(await again("Tunnel", "10.7.0.2").observeRoute());
+  assert(await again("Tunnel", "10.7.0.2").observeRoute());
+  for (const other of [
+    again("Ethernet", "10.7.0.2"),
+    again("Tunnel", "10.7.0.3"),
+  ]) {
+    assert.equal(await other.observeRoute(), null);
+    assert.equal(other.calls.proxy.length + other.calls.dns.length, 0);
+  }
+});
+test("discovery may omit unavailable WSS names, never STUN or every WSS", async () => {
+  for (const fault of ["first", "empty", "stun", "all", "invalid"]) {
+    const x = setup();
+    const lookup = x.options.session.resolveHost;
+    x.options.session.resolveHost = async (name) => {
+      if (
+        (fault === "all" && !name.startsWith("address")) ||
+        (fault === "first" && name.startsWith("first")) ||
+        (fault === "stun" && name.startsWith("address"))
+      )
+        throw Error("DNS");
+      if (name.startsWith("first") && fault === "empty")
+        return { endpoints: [] };
+      if (name.startsWith("first") && fault === "invalid")
+        return { endpoints: [{ family: "ipv4", address: "127.0.0.1" }] };
+      return lookup(name);
+    };
+    if (fault === "first" || fault === "empty") {
+      assert(await x.observeRoute());
+      assert.deepEqual(x.signals(), [network.SIGNAL[1]]);
+    } else assert.equal(await x.observeRoute(), null);
+  }
+});
+
+test("Windows: verified direct path can send a final leave after local withdrawal", async () => {
+  let attached = true;
+  const x = setup({ platform: "win32", authorizePath: () => attached });
+  x.routes.set("8.8.8.8", x.routes.get(V4));
+  const before = await x.observeRoute("8.8.8.8");
+  assert(before && x.peerOnly());
+  attached = false;
+  assert.deepEqual(await x.observeRoute("8.8.8.8"), before);
+  x.routes.set(V4, { name: "en0" });
+  assert.equal(await x.observeRoute(), null);
+});
+test("Windows: recheck the adapter between automatic proxy selection and DNS", async () => {
+  const x = setup({ platform: "win32", authorizePath: () => true });
+  x.options.session.resolveProxy = async () => {
+    x.routes.set(V4, { name: "en0" });
+    return "DIRECT";
+  };
+  assert.equal(await x.observeRoute(), null);
+  assert.deepEqual(x.calls.dns, []);
+});
+test("DIRECT supersedes an unfinished discovery check, not the peer checks", async () => {
+  const x = setup();
+  x.routes.set("8.8.8.8", x.routes.get(V4));
+  const first = await x.observeRoute("8.8.8.8");
+  const { promise, reject } = Promise.withResolvers();
+  x.options.session.resolveProxy = () => promise;
+  const checking = x.observeRoute();
+  await tick();
+  assert(x.peerOnly());
+  const direct = x.observeRoute("8.8.8.8");
+  reject(Error("unavailable"));
+  assert.deepEqual(await checking, first);
+  assert.deepEqual(await direct, first);
+  x.routes.delete("8.8.8.8");
+  assert.equal(await x.observeRoute(), null);
+});
+for (const mode of ["AAAA only", "no DNS response"])
+  test("skip unavailable optional WSS: " + mode, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const x = setup();
+    x.routes.set(V6, null);
+    x.routes.set(server6, null);
+    const dns = x.options.session.resolveHost;
+    x.options.session.resolveHost = async (name) =>
+      name.startsWith("first")
+        ? mode === "AAAA only"
+          ? { endpoints: [{ family: "ipv6", address: server6 }] }
+          : new Promise(() => {})
+        : dns(name);
+    const request = x.observeRoute();
+    await tick();
+    t.mock.timers.tick(3000);
+    await tick();
+    t.mock.timers.tick(2000);
+    assert(await request);
+    assert.deepEqual(x.signals(), [network.SIGNAL[1]]);
+  });
