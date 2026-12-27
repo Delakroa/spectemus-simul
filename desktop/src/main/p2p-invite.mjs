@@ -36,7 +36,9 @@ function invalid() {
   throw Error("P2P_INVITE_INVALID");
 }
 function validate(payload) {
-  const keys = payload?.mediaVersion === 4 ? continuousFields : fields;
+  const keys = [4, 5].includes(payload?.mediaVersion)
+    ? continuousFields
+    : fields;
   if (
     !exact(payload, keys) ||
     payload.schemaVersion !== 1 ||
@@ -134,7 +136,7 @@ export function parseP2pInvitation(
   active(payload, now);
   const { roomId, inviteId, issuedAt, expiresAt } = payload;
   const summary = Object.freeze({
-    ...(payload.mediaVersion === 4 ? { mediaVersion: 4 } : {}),
+    ...(payload.mediaVersion ? { mediaVersion: payload.mediaVersion } : {}),
     roomId,
     inviteId,
     issuedAt,

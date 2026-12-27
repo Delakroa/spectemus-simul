@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Check, Copy, Film, LogIn, Plus, Power, QrCode, Users, Wifi, WifiOff } from "lucide-react";
 import { AppFrame, Brand } from "../components/AppFrame";
 import { HomeHero } from "../components/HomeHero";
+import { DirectRail } from "./DirectRail";
 import { DirectMedia } from "./DirectMedia";
 import type { Qr, RoomState } from "./directBridge";
 
@@ -444,30 +445,23 @@ function Room({ room, leave }: { room: RoomState; leave: () => void }) {
             )}
             <DirectMedia room={room} />
           </section>
-          <aside className="room-card direct-people">
-            {invite ? (
-              <Invite room={room} key={room.inviteId} />
-            ) : (
-              <>
-                <h3>
-                  <Users size={18} /> Участники
-                </h3>
-                <strong>{room.name} · вы</strong>
-                {(admitted || comparing || recovering) && (
-                  <span>{host ? c.name || "Гость" : "Хост"}</span>
-                )}
-                {admitted && (
-                  <>
-                    <p>
-                      {host
-                        ? "После окончания видео можно выбрать следующее. В тестовом ролике тон по умолчанию выключен."
-                        : "Видео выбирает хост. Звук и громкость регулируются под плеером только для вас."}
-                    </p>
-                  </>
-                )}
-              </>
-            )}
-          </aside>
+          {admitted || recovering ? (
+            <DirectRail room={room} />
+          ) : (
+            <aside className="room-card direct-people">
+              {invite ? (
+                <Invite room={room} key={room.inviteId} />
+              ) : (
+                <>
+                  <h3>
+                    <Users size={18} /> Участники
+                  </h3>
+                  <strong>{room.name} · вы</strong>
+                  {comparing && <span>{host ? c.name || "Гость" : "Хост"}</span>}
+                </>
+              )}
+            </aside>
+          )}
         </div>
       </section>
     </div>

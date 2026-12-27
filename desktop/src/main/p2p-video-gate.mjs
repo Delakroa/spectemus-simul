@@ -17,7 +17,9 @@ import {
 export function createVideoBudget(
   now = () => performance.now(),
   continuous = false,
+  profile = 4,
 ) {
+  const hd = continuous && profile === 5;
   const recent = [];
   let total = 0,
     parts = 0;
@@ -27,8 +29,8 @@ export function createVideoBudget(
     while (recent.length && recent[0].time <= time - WINDOW_MS)
       total -= recent.shift().size;
     if (
-      total + n > WINDOW_BYTES ||
-      recent.length >= WINDOW_PARTS ||
+      total + n > (hd ? 15 * 1024 * 1024 : WINDOW_BYTES) ||
+      recent.length >= (hd ? 512 : WINDOW_PARTS) ||
       (!continuous && parts >= MAX_PARTS)
     )
       return false;

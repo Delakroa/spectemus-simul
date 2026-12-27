@@ -15,6 +15,7 @@ on:
       - "frontend/src/direct.tsx"
       - "frontend/src/pages/Direct*.tsx"
       - "frontend/src/pages/directBridge.ts"
+      - "frontend/src/pages/directVoice.ts"
       - "frontend/src/styles/direct.css"
       - "desktop/package.json"
       - "pnpm-lock.yaml"
@@ -32,6 +33,7 @@ on:
       - "frontend/src/direct.tsx"
       - "frontend/src/pages/Direct*.tsx"
       - "frontend/src/pages/directBridge.ts"
+      - "frontend/src/pages/directVoice.ts"
       - "frontend/src/styles/direct.css"
       - "desktop/package.json"
       - "pnpm-lock.yaml"
@@ -64,8 +66,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Два локальных окна, прямой показ и выход без звука на динамиках
-        run: pnpm --dir desktop test:together
+      - name: Два локальных окна, чат, голос и прямой показ без микрофона и динамиков
+        run: pnpm --dir desktop test:together --conversation
       - run: pnpm --dir desktop preview:p2p:${{ matrix.platform }}
         # A PR build otherwise skips even the local ad-hoc signature.
         # No signing secrets; only the Preview target with mac.identity="-".

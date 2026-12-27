@@ -1,6 +1,7 @@
 export interface RoomState {
   role: "guest" | "host";
   id: number;
+  socialId?: string;
   name: string;
   phase: string;
   inviteId?: string;
@@ -25,6 +26,9 @@ export interface Qr {
 type PartListener = (id: string, seq: number, bytes: Uint8Array, demo?: boolean) => void;
 interface RoomBridge {
   canLan: boolean;
+  onConversation?: (
+    listener: (socialId: string, kind: "voice" | "chat", data: unknown) => void,
+  ) => () => void;
   onState: (listener: (state: RoomState) => void) => () => void;
   onPart: (listener: PartListener) => () => void;
   invoke: (command: string, id: number, ...args: unknown[]) => Promise<unknown>;

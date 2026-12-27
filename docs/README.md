@@ -37,6 +37,7 @@
 - [SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md](SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md) —
   отдельное окно гостя, подтверждение отпечатка и восстановление сессии
   без повторного использования ссылки; без host startup и media.
+- [SPS-775_DIRECT_ROOM_RC3.md](SPS-775_DIRECT_ROOM_RC3.md) — прямая комната RC3: чат, голос, Full HD и диагностика.
 - [SPS-774_UNIFIED_RC2.md](SPS-774_UNIFIED_RC2.md) — единый кандидат 0.8.0-rc.2.
 - [SPS-773_P2P_PLAYBACK_STABILITY.md](SPS-773_P2P_PLAYBACK_STABILITY.md) — задержки при показе и смена фильма.
 - [SPS-772_P2P_FIRST_CONTACT.md](SPS-772_P2P_FIRST_CONTACT.md) — первая попытка и повтор до входа гостя.

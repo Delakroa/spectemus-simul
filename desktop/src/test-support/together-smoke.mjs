@@ -25,8 +25,8 @@ app.setPath("userData", dir);
 app.on("window-all-closed", () => {});
 let net, host, guest, link;
 const run = (w, code) => w.window.webContents.executeJavaScript(code, true);
-async function until(w, expr, label) {
-  for (let i = 0; i < 200; i++) {
+async function until(w, expr, label, timeoutMs = 20000) {
+  for (let i = 0; i < timeoutMs / 100; i++) {
     if (await run(w, expr)) return;
     await wait(100);
   }
@@ -149,13 +149,25 @@ async function smoke() {
         !drift &&
         !process.argv.includes("--lose-end"),
     );
+  const fullHD = process.argv.includes("--full-hd");
   const fixtures =
     file &&
     createClipFixtures(
       dir,
-      soak ? 612 : sustain ? 126 : drift ? 36 : 18,
+      soak
+        ? 612
+        : sustain
+          ? fullHD
+            ? 146
+            : 126
+          : fullHD
+            ? 60
+            : drift
+              ? 36
+              : 18,
       false,
       format,
+      fullHD,
     );
   // Opt in explicitly. Never send real media or use external nodes in CI.
   const online = process.argv.includes("--public-rendezvous");
@@ -318,11 +330,95 @@ async function smoke() {
   await click(host, "allow");
   await visible(host, "broadcast");
   await capture(host, "ready");
+  if (process.argv.includes("--conversation")) {
+    assert(!online);
+    for (const [w, other, word] of [
+      [host, guest, "Привет"],
+      [guest, host, "Вижу!"],
+    ]) {
+      await run(
+        w,
+        `(()=>{
+       const field=document.getElementById("chatDraft");
+       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,"${word}");
+       field.dispatchEvent(new Event("input",{bubbles:true}));
+       window.captureCalls=0;
+       navigator.mediaDevices.getUserMedia=async opts=>{
+        window.captureCalls++;
+        if(window.denyTestMic)throw new DOMException("Test","NotAllowedError");
+        if(opts.video!==false || !opts.audio)throw Error();
+        const ac=new AudioContext(), dest=ac.createMediaStreamDestination(), tone=ac.createOscillator();
+        tone.connect(dest);tone.start();await ac.resume();
+        window.syntheticMic=dest.stream.getAudioTracks()[0];
+        const stop=window.syntheticMic.stop.bind(window.syntheticMic);
+        window.syntheticMic.stop=()=>{stop();tone.stop();void ac.close()};
+        return dest.stream;
+       }
+      })()`,
+      );
+      await click(w, "sendChat");
+      await until(
+        other,
+        item("directMessages") + ".textContent.includes('" + word + "')",
+        "peer chat",
+      );
+      const voiceMode = item("voiceState") + ".dataset.mode";
+      await click(w, "listen");
+      await until(w, voiceMode + "==='listen'", "listen only");
+      assert.equal(await run(w, "window.captureCalls"), 0);
+      await run(w, "window.denyTestMic=true");
+      await click(w, "speak");
+      await until(
+        w,
+        voiceMode +
+          "==='off' && " +
+          item("voiceState") +
+          ".textContent.includes('разрешение')",
+        "mic permission denied",
+      );
+      assert.equal(await run(w, "window.captureCalls"), 1);
+      await run(w, "window.denyTestMic=false");
+      await click(w, "speak");
+      await until(
+        w,
+        item("voiceState") + ".dataset.mode==='speak'",
+        "synthetic mic",
+      );
+    }
+    for (const w of [host, guest])
+      await until(
+        w,
+        item("voiceState") + ".dataset.receiving==='true'",
+        "incoming voice",
+      );
+    for (const w of [host, guest]) {
+      await click(w, "speak");
+      assert(await run(w, "window.syntheticMic.readyState==='ended'"));
+      assert(!w.stats.report().includes("Привет"));
+    }
+    console.log("Both peers: chat, synthetic audio received, mics stopped");
+  }
   const changed = changeHost ? host : guest;
   async function changePath() {
     const activePair = routes.counts().approved;
     assert(activePair === 2 || activePair === 4);
     const before = routes.counts().lookups;
+    if (process.argv.includes("--conversation")) {
+      await run(
+        changed,
+        `(()=>{
+       const field=document.getElementById("chatDraft");
+       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,"Черновик");
+       field.dispatchEvent(new Event("input",{bubbles:true}));
+      })()`,
+      );
+      await click(changed, "speak");
+      await until(
+        changed,
+        item("voiceState") + ".dataset.mode==='speak'",
+        "voice before interruption",
+      );
+    }
     routes.change();
     await visible(changed, "confirmRoute");
     assert.equal(JSON.parse(changed.stats.report()).lastStop, "ROUTE_CHANGED");
@@ -351,6 +447,17 @@ async function smoke() {
     assert.equal(JSON.parse(changed.stats.report()).lastStop, "ROUTE_CHANGED");
     assert(routes.counts().lookups > before);
     assert.equal(routes.counts().blocked, 0);
+    if (process.argv.includes("--conversation")) {
+      assert(await run(changed, "window.syntheticMic.readyState==='ended'"));
+      assert(await run(changed, item("voiceState") + ".dataset.mode==='off'"));
+      assert(await run(changed, item("chatDraft") + ".value==='Черновик'"));
+      assert(
+        await run(
+          changed,
+          item("directMessages") + ".textContent.includes('Привет')",
+        ),
+      );
+    }
     console.log("Same room: both peers re-admitted on the confirmed path.");
   }
   if (routes && !liveRoute && !atStartup) await changePath();
@@ -470,6 +577,16 @@ async function smoke() {
       );
     }
     await visible(host, "pause");
+    assert.equal(
+      await run(host, "el('streamQuality').options[0].textContent"),
+      fullHD ? "Авто · до 1080p" : "Авто · до 720p",
+    );
+    assert(
+      await run(
+        host,
+        "el('pause').getBoundingClientRect().bottom<=innerHeight && el('streamQuality').getBoundingClientRect().bottom<=innerHeight",
+      ),
+    );
     await click(host, "pause");
     await until(
       host,
@@ -500,6 +617,16 @@ async function smoke() {
       ]);
       return Math.round((local - remote) * 1000);
     };
+    for (const side of [host, guest]) {
+      await until(
+        side,
+        "el('streamStats')?.textContent.includes('кадр/с')",
+        "diagnostics",
+      );
+      const summary = JSON.parse(side.stats.report());
+      assert(summary.screen.width > 0 && summary.screen.height > 0);
+      assert(Number.isFinite(summary.videoKbps) && summary.videoKbps > 0);
+    }
     const differences = [];
     for (let i = 0; i < 8; i++) {
       differences.push(await sample());
@@ -507,6 +634,28 @@ async function smoke() {
     }
     console.log("Host minus guest, ms:", JSON.stringify(differences));
     assert(Math.max(...differences.map(Math.abs)) < 350);
+    if (fullHD) {
+      const inspect = async (h) => {
+        await until(
+          guest,
+          "el('video').videoHeight===" + h + " && !el('video').paused",
+          "decoded " + h + "p",
+        );
+        console.log(
+          "Guest decoded",
+          h,
+          await run(host, "el('movieState').textContent"),
+        );
+      };
+      await inspect(1080);
+      for (const h of [360, 720, 1080, 0]) {
+        await run(
+          host,
+          `el("streamQuality").value="${h}";el("streamQuality").dispatchEvent(new Event("change",{bubbles:true}))`,
+        );
+        if (h) await inspect(h);
+      }
+    }
     if (sustain) {
       let last = 0,
         audioBytes = 0,
@@ -520,6 +669,19 @@ async function smoke() {
           "(()=>{const v=el('video');return [v.currentTime,v.videoHeight,v.webkitAudioDecodedByteCount]})()",
         );
         const delta = Math.abs(await sample());
+        if (info[0] <= last + 2 || delta >= 550) {
+          for (const [w, name] of [
+            [host, "monitorVideo"],
+            [guest, "video"],
+          ])
+            console.log(
+              name,
+              await run(
+                w,
+                `(()=>{const v=el("${name}");return [v.currentTime,v.paused,v.readyState,Array.from({length:v.buffered.length},(_,i)=>[v.buffered.start(i),v.buffered.end(i)]),el("movieState").textContent]})()`,
+              ),
+            );
+        }
         assert(
           info[0] > last + 2 && info[2] > audioBytes && Number.isFinite(delta),
           "stalled during sustained viewing",
@@ -548,6 +710,8 @@ async function smoke() {
         maxMs,
       );
       assert(maxMs < 550 && hd > 0);
+      if (fullHD)
+        assert(hd >= Math.floor(samples * 0.8), "lost HD on local connection");
       await visible(host, "choose");
       for (const [w, id] of [
         [host, "monitorVideo"],
@@ -608,13 +772,26 @@ async function smoke() {
       "!el('pause').disabled && !document.querySelector('#localPreview video').paused",
       "source released",
     );
-    await visible(host, "choose");
+    // The full-HD fixture is 60s; allow the rest to play in real time.
+    await until(
+      host,
+      item("choose") + "?.offsetWidth",
+      "end after slow ACK",
+      fullHD ? 60000 : 20000,
+    );
     for (const [w, key] of [
       [host, "monitorVideo"],
       [guest, "video"],
     ]) {
       assert(
-        await run(w, item(key) + ".ended && " + item(key) + ".currentTime>17"),
+        await run(
+          w,
+          item(key) +
+            ".ended && " +
+            item(key) +
+            ".currentTime>" +
+            (fixtures.duration - 1),
+        ),
       );
       assert.equal(JSON.parse(w.stats.report()).completedTransfers, 1);
     }

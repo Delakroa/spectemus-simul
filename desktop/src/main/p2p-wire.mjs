@@ -1,4 +1,5 @@
 import { BrowserWindow } from "electron";
+import { conversationLimit } from "./p2p-conversation.mjs";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRoutedProbeAccess } from "./p2p-route.mjs";
@@ -25,6 +26,8 @@ export function openWire(
     lease,
     authorizePath,
     onNetwork,
+    onConversation,
+    onObservation,
   },
   { page = pageFile, origins = network.SIGNAL, accessForSession } = {},
 ) {
@@ -50,7 +53,11 @@ export function openWire(
     ready = false;
   let enabled = false,
     departure;
+  const receiveConversation = conversationLimit(),
+    sendConversation = conversationLimit();
+  const receipts = new Map();
   function finish(reason) {
+    for (const resolve of receipts.values()) resolve(false);
     if (closed) return;
     closed = true;
     if (departure) {
@@ -129,8 +136,23 @@ export function openWire(
       "wire:media",
       (e, frame) => trusted(e) && ready && enabled && receive(frame),
     );
+    wc.ipc.on("wire:in", (e, kind, data) => {
+      if (
+        trusted(e) &&
+        ready &&
+        enabled &&
+        permit() &&
+        receiveConversation(kind, data)
+      )
+        onConversation?.(kind, data);
+    });
+    wc.ipc.on("wire:sent", (e, id, ok) => {
+      if (trusted(e)) receipts.get(id)?.(ok === true && enabled && permit());
+    });
     wc.ipc.on("wire:network", (e, stage) => {
-      if (trusted(e) && !ready && !departure) onNetwork?.(stage);
+      if (!trusted(e) || departure) return;
+      onObservation?.(stage);
+      if (!ready) onNetwork?.(stage);
     });
     wc.ipc.on("wire:state", (e, code) => {
       if (!trusted(e)) return;
@@ -195,6 +217,37 @@ export function openWire(
       if (closed || !ready || enabled || !permit()) throw Error("DENIED");
       enabled = true;
       wc.send("wire:enable");
+    },
+    converse(kind, data) {
+      if (
+        closed ||
+        !ready ||
+        !enabled ||
+        !permit() ||
+        !sendConversation(kind, data) ||
+        wc.isDestroyed()
+      )
+        return false;
+      if (kind === "voice") {
+        wc.send("wire:voice", null, data);
+        return true;
+      }
+      if (receipts.size >= 5) return false;
+      return new Promise((resolve) => {
+        const id = randomUUID();
+        const done = (ok) => {
+          clearTimeout(timer);
+          receipts.delete(id);
+          resolve(ok);
+        };
+        const timer = setTimeout(() => done(false), 3000);
+        receipts.set(id, done);
+        try {
+          wc.send("wire:chat", id, data);
+        } catch {
+          done(false);
+        }
+      });
     },
     post(frame) {
       if (closed || !enabled || !permit()) throw Error("DENIED");

@@ -2,6 +2,7 @@ import { diagnosticJournal } from "./p2p-journal.mjs";
 import { app, BrowserWindow, clipboard } from "electron";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { createMicAccess } from "./p2p-mic.mjs";
 import { createTogetherSession } from "./together-session.mjs";
 import { openWire } from "./p2p-wire.mjs";
 import { previewDiagnostics } from "../preview/diagnostics.mjs";
@@ -37,8 +38,6 @@ export function openTogetherWindow({
   });
   const wc = window.webContents;
   let switching = false;
-  wc.session.setPermissionRequestHandler((_w, _p, cb) => cb(false));
-  wc.session.setPermissionCheckHandler(() => false);
   wc.setWindowOpenHandler(() => ({ action: "deny" }));
   for (const name of [
     "will-navigate",
@@ -56,8 +55,12 @@ export function openTogetherWindow({
     writeClipboard,
     stats,
     send: (state) => send("room:state", state),
+    conversation: (...args) => send("room:conversation", ...args),
     deliver: (...args) => send("room:part", ...args),
   });
+  const mic = createMicAccess(wc, page, session.admitted);
+  wc.session.setPermissionCheckHandler(mic.check);
+  wc.session.setPermissionRequestHandler(mic.request);
   wc.ipc.handle("room:command", async (e, cmd, id, ...args) => {
     if (
       !e.senderFrame ||
@@ -66,6 +69,7 @@ export function openTogetherWindow({
     )
       return false;
     if (switching) return false;
+    if (cmd === "armMic") return mic.arm(id, ...args);
     if (cmd === "lan") {
       if (id !== 0 || !onLan || args.length || !session.idle()) return false;
       switching = true;
@@ -77,6 +81,8 @@ export function openTogetherWindow({
       }
       return true;
     }
+    if (cmd === "metrics" && args.length === 2 && session.admitted(id, args[0]))
+      return stats.sample(args[1]);
     if (cmd === "report") {
       writeClipboard(stats.report());
       return true;

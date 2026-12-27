@@ -82,7 +82,7 @@ export function createP2pHostRoom({
     if (issuedAt >= room.endsAt) return clear("closed");
     const link = room.identity.createP2pInvitation({
       roomId: room.id,
-      ...(together ? { mediaVersion: 4 } : {}),
+      ...(together ? { mediaVersion: 5 } : {}),
       issuedAt,
       expiresAt: Math.min(room.endsAt, issuedAt + P2P_TTL_SECONDS),
     });

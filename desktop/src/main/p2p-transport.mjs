@@ -1,4 +1,5 @@
 import { SIGNAL, STUN } from "./p2p-network.mjs";
+import { prepareConversation } from "./p2p-conversation.mjs";
 import { prepareVideo } from "./p2p-video-channel.mjs";
 import { liveBinding, prepareAdmission } from "./p2p-binding.mjs";
 import {
@@ -173,7 +174,7 @@ export function startProbe({
       // repeat all checks. No send, delivery or renewal on "in-progress".
       if (
         !next &&
-        rechecks < 4 &&
+        rechecks < (continuous && path ? 16 : 4) &&
         connectedPeer() &&
         recheckingPath(stats, lease.addresses, path)
       ) {
@@ -186,6 +187,13 @@ export function startProbe({
         !connectedPeer() ||
         Date.now() >= lease.deadline
       ) {
+        onNetwork(
+          next
+            ? "PAIR_CHANGED"
+            : rechecks >= 4
+              ? "RECHECK_TIMEOUT"
+              : "PAIR_UNVERIFIED",
+        );
         stop("NOT_DIRECT");
         return false;
       }
@@ -202,6 +210,7 @@ export function startProbe({
         stop("LINK_LOST");
         return false;
       }
+      onNetwork("VALIDATION_FAILED");
       stop(
         admission &&
           [
@@ -233,7 +242,10 @@ export function startProbe({
         stop("ROUTE_CHANGED"),
       );
       pc.addEventListener("connectionstatechange", () => {
-        if (pc.connectionState !== "connected") stop("LINK_LOST");
+        if (pc.connectionState !== "connected") {
+          onNetwork("TRANSPORT_DOWN");
+          stop("LINK_LOST");
+        }
       });
       if (!(await verify()) || closed) return;
       const state = pendingChannels.get(pc);
@@ -254,6 +266,12 @@ export function startProbe({
           report("DIRECT");
           if (admission && !closed)
             state.video.connect(
+              admission,
+              verify,
+              () => !closed && Date.now() < lease.deadline && connectedPeer(),
+            );
+          if (admission && !closed)
+            state.conversation?.(
               admission,
               verify,
               () => !closed && Date.now() < lease.deadline && connectedPeer(),
@@ -325,6 +343,8 @@ export function startProbe({
         const state = { channel: early };
         if (admission) state.admission = prepareAdmission(this, role, stop);
         if (admission) state.video = prepareVideo(this, role, stop, continuous);
+        if (admission && continuous && admission.onConversation)
+          state.conversation = prepareConversation(this);
         pendingChannels.set(this, state);
         early.onmessage = ({ data }) => {
           if (
@@ -401,7 +421,7 @@ export function startProbe({
     room = joinRoom(
       {
         appId: continuous
-          ? "spectemus-p2p-video-v4"
+          ? "spectemus-p2p-video-v5"
           : admission
             ? "spectemus-p2p-video-v3"
             : "spectemus-p2p-probe-v1",
@@ -419,7 +439,10 @@ export function startProbe({
     if (closed) return room.leave();
     room.onPeerJoin(joined);
     room.onPeerLeave(({ peerId: id }) => {
-      if (id === peerId) stop("LINK_LOST");
+      if (id === peerId) {
+        onNetwork("PEER_LEFT");
+        stop("LINK_LOST");
+      }
     });
     monitor = setInterval(async () => {
       if (checking || closed) return;
