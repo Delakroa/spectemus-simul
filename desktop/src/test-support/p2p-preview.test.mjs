@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { diagnosticJournal } from "../main/p2p-journal.mjs";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
-import { previewDiagnostics } from "../preview/diagnostics.mjs";
+import {
+  previewDiagnostics,
+  P2P_BUILD,
+  P2P_VERSION,
+} from "../preview/diagnostics.mjs";
 import { receipt, packet, END, DATA } from "../main/p2p-video-packet.mjs";
 
 function attach(stats) {
@@ -36,7 +40,7 @@ test("preview reports only counters and fixed codes, not a room or payload", () 
   assert.equal(report().stage, "TRANSFER");
   handlers.onClose("private");
   assert.deepEqual(report(), {
-    build: "SPS-770",
+    build: P2P_BUILD,
     protocol: 4,
     platform: process.platform,
     arch: process.arch,
@@ -91,6 +95,8 @@ test("preview and ordinary desktop do not share startup, profile or output", () 
     "dist/p2p-wire.{js,html}",
     "dist/room.{js,html,css}",
   ]);
+  assert.equal(preview.extraMetadata.version, P2P_VERSION);
+  assert(P2P_BUILD.startsWith(P2P_VERSION + " · SPS-"));
   assert.equal(preview.extraMetadata.main, "src/preview/start.mjs");
   assert.equal(preview.extraMetadata.productName, preview.productName);
   assert.equal(preview.directories.output, "release/p2p");

@@ -144,7 +144,17 @@ async function checkTargets({ addresses, results }, base, path, signal) {
   }
   const usable = results.map((group) => group.some((ip) => reachable.has(ip)));
   requirePath(usable[0] && usable.slice(1).some(Boolean));
-  return { paths: addresses.map((ip) => reachable.get(ip) ?? null), usable };
+  // WebRTC would otherwise do a second, independent lookup. Use only a
+  // numeric STUN endpoint that passed the same OS check, preferring IPv4.
+  const allowed = results[0].filter((ip) => reachable.has(ip));
+  const address = allowed.find((ip) => isIP(ip) === 4) ?? allowed[0];
+  const stun =
+    "stun:" + (isIP(address) === 6 ? "[" + address + "]" : address) + ":3478";
+  return {
+    paths: addresses.map((ip) => reachable.get(ip) ?? null),
+    usable,
+    stun,
+  };
 }
 
 export function createRouteObserver({
@@ -167,6 +177,7 @@ export function createRouteObserver({
     peerRoute,
     endDiscovery,
     signals,
+    stun,
     direct = false;
 
   async function discovery(start) {
@@ -186,7 +197,12 @@ export function createRouteObserver({
       }
       targets = await resolveTargets(session, nodes, signal);
     }
-    const { paths, usable } = await checkTargets(targets, start, path, signal);
+    const {
+      paths,
+      usable,
+      stun: endpoint,
+    } = await checkTargets(targets, start, path, signal);
+    if (!direct) stun ??= endpoint;
     if (!direct)
       signals ??= nodes
         .slice(1)
@@ -284,6 +300,9 @@ export function createRouteObserver({
   return {
     observeRoute,
     close,
+    stun() {
+      return previous && !signal.aborted ? stun : undefined;
+    },
     signals() {
       return previous && !signal.aborted ? signals : undefined;
     },
@@ -321,8 +340,8 @@ export function createRoutedProbeAccess(
   return {
     async check(ip) {
       const result = await access.check(ip);
-      return result && observer.signals()?.length
-        ? { ...result, signals: observer.signals() }
+      return result && observer.signals()?.length && observer.stun()
+        ? { ...result, signals: observer.signals(), stun: observer.stun() }
         : null;
     },
     peerOnly: observer.peerOnly,

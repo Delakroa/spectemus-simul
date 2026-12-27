@@ -1,3 +1,4 @@
+import { P2P_BUILD, P2P_VERSION } from "../preview/diagnostics.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, readdirSync } from "node:fs";
@@ -11,11 +12,11 @@ assert(
     ? process.arch === "arm64"
     : process.platform === "win32" && process.arch === "x64",
 );
-const product = "Spectemus P2P Preview";
+const product = "Spectemus Simul P2P RC";
 const dist = fileURLToPath(new URL("../../release/p2p/", import.meta.url));
 const suffix = mac ? "-mac-arm64.zip" : "-win-x64.zip";
 const archives = readdirSync(dist).filter(
-  (name) => name.startsWith("Spectemus-P2P-Preview-") && name.endsWith(suffix),
+  (name) => name === "Spectemus-Simul-P2P-" + P2P_VERSION + suffix,
 );
 assert.equal(archives.length, 1, "Expected a single P2P preview archive");
 const zip = join(dist, archives[0]);
@@ -39,7 +40,7 @@ try {
   run(executable, ["--user-data-dir=" + profile, "--p2p-preview-check"]);
   assert.equal(
     readFileSync(join(profile, "preview-check.ok"), "utf8"),
-    "SPS-770",
+    P2P_BUILD,
   );
   console.log(
     "PASS: extracted preview, role selection, host QR, guest verification, offline, no sidecars",

@@ -37,6 +37,8 @@
 - [SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md](SPS-749_NATIVE_GUEST_ENTRY_RECONNECT.md) —
   отдельное окно гостя, подтверждение отпечатка и восстановление сессии
   без повторного использования ссылки; без host startup и media.
+- [SPS-771_P2P_RELEASE_CANDIDATE.md](SPS-771_P2P_RELEASE_CANDIDATE.md) —
+  сборки прямого просмотра 0.8.0-rc.1 и проверка публичного знакомства.
 - [SPS-770_P2P_COMPATIBILITY.md](SPS-770_P2P_COMPATIBILITY.md) —
   проверка приглашений до поиска, MKV и MOV в прямой комнате.
 - [SPS-769_P2P_PLAYBACK_SYNC.md](SPS-769_P2P_PLAYBACK_SYNC.md) —

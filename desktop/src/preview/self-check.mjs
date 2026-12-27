@@ -1,4 +1,4 @@
-import { P2P_BUILD } from "./diagnostics.mjs";
+import { P2P_BUILD, P2P_VERSION } from "./diagnostics.mjs";
 // Offline probe of the actual packaged windows. No saved keys or public nodes.
 import { app } from "electron";
 import assert from "node:assert/strict";
@@ -24,7 +24,8 @@ export function noNetwork({ onClose }) {
 export async function verify(win, stats) {
   const root = app.getAppPath();
   console.log("Preview: metadata and packaged assets");
-  assert(app.isPackaged && app.getName() === "Spectemus P2P Preview");
+  assert(app.isPackaged && app.getName() === "Spectemus Simul P2P RC");
+  assert.equal(app.getVersion(), P2P_VERSION);
   for (const resource of [
     "dist/room.js",
     "dist/room.html",

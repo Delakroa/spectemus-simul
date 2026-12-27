@@ -99,7 +99,11 @@ function routeBench(changedRole) {
           const result = await access.check(peer ? "10.1.1.7" : undefined);
           if (!result) return null;
           assert.deepEqual(result.signals, [options.network.SIGNAL[1]]);
-          return { ...result, addresses, signals: [net.signal] };
+          return {
+            deadline: result.deadline,
+            addresses,
+            signals: [net.signal],
+          };
         },
         peerOnly() {
           direct = access.peerOnly();
@@ -147,8 +151,11 @@ async function smoke() {
   const fixtures =
     file &&
     createClipFixtures(dir, sustain ? 126 : drift ? 36 : 18, false, format);
-  net = await localNetwork();
-  const page = await buildWire({ dir, local: net });
+  // Opt in explicitly. Never send real media or use external nodes in CI.
+  const online = process.argv.includes("--public-rendezvous");
+  if (online) assert(!file && !routes && !repeat && !process.env.CI);
+  else net = await localNetwork();
+  const page = online ? undefined : await buildWire({ dir, local: net });
   const addresses = Object.values(networkInterfaces())
     .flat()
     .map((i) => i.address);
@@ -157,32 +164,34 @@ async function smoke() {
     writeClipboard: (text) => {
       link = text;
     },
-    connect: (opts) =>
-      openWire(opts, {
-        page,
-        origins: [net.signal],
-        accessForSession: (_session, lease, authorizePath) =>
-          routes
-            ? routes.access(
-                opts.config.role,
-                opts.env,
-                lease,
-                authorizePath,
-                addresses,
-              )
-            : createProbeAccess({
-                env: opts.env,
-                consent: true,
-                lease,
-                expiresAt: lease.hardDeadline,
-                observeRoute: () => ({
-                  verified: true,
-                  signature: "bench",
-                  vpn: false,
-                  addresses,
-                }),
-              }),
-      }),
+    connect: online
+      ? openWire
+      : (opts) =>
+          openWire(opts, {
+            page,
+            origins: [net.signal],
+            accessForSession: (_session, lease, authorizePath) =>
+              routes
+                ? routes.access(
+                    opts.config.role,
+                    opts.env,
+                    lease,
+                    authorizePath,
+                    addresses,
+                  )
+                : createProbeAccess({
+                    env: opts.env,
+                    consent: true,
+                    lease,
+                    expiresAt: lease.hardDeadline,
+                    observeRoute: () => ({
+                      verified: true,
+                      signature: "bench",
+                      vpn: false,
+                      addresses,
+                    }),
+                  }),
+          }),
   };
   const loseEnd = process.argv.includes("--lose-end");
   let lost = false;
@@ -246,6 +255,18 @@ async function smoke() {
       (await run(host, item("fingerprint") + ".textContent")),
   );
   await click(guest, "confirm");
+  if (online) {
+    for (let i = 0; i < 55; i++) {
+      if (await run(host, item("allow") + "?.offsetWidth")) break;
+      if (
+        [host, guest].some(
+          (w) => JSON.parse(w.stats.report()).stage === "STOPPED",
+        )
+      )
+        throw Error("Not ready: public rendezvous");
+      await wait(1000);
+    }
+  }
   await visible(host, "allow");
   await visible(guest, "comparison");
   const code = (w) => run(w, item("comparison") + ".textContent");
@@ -648,6 +669,12 @@ async function smoke() {
   assert.equal(JSON.parse(guest.stats.report()).lastStop, "PEER_LEFT");
   await click(guest, "leave");
   await visible(guest, "join");
+  if (online) {
+    console.log(
+      "Public rendezvous: two clients on the same Mac, direct synthetic playback and leave.",
+    );
+    return;
+  }
   await click(guest, "create");
   await visible(guest, "copy");
   assert.equal(JSON.parse(guest.stats.report()).role, "host");

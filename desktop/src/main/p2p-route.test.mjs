@@ -462,3 +462,23 @@ for (const mode of ["AAAA only", "no DNS response"])
     assert(await request);
     assert.deepEqual(x.signals(), [network.SIGNAL[1]]);
   });
+
+test("STUN uses a preflighted numeric route and is not retained after close", async () => {
+  for (const ipv6Only of [false, true]) {
+    const x = setup();
+    const lookup = x.options.session.resolveHost;
+    x.options.session.resolveHost = async (name) => {
+      const reply = await lookup(name);
+      if (name.startsWith("address") && ipv6Only) reply.endpoints.shift();
+      return reply;
+    };
+    assert(!x.stun());
+    assert(await x.observeRoute());
+    assert.equal(
+      x.stun(),
+      ipv6Only ? "stun:[" + server6 + "]:3478" : "stun:" + server + ":3478",
+    );
+    x.close();
+    assert(!x.stun());
+  }
+});

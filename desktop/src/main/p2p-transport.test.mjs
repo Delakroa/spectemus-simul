@@ -140,6 +140,7 @@ function setup(
     report = stats,
     early,
     direct = true,
+    waitForInvite = false,
   } = {},
 ) {
   const calls = [],
@@ -183,6 +184,7 @@ function setup(
   };
   const entry = startProbe({
     role,
+    waitForInvite,
     access,
     roomId: "a".repeat(32),
     password: "b".repeat(64),
@@ -425,5 +427,64 @@ test("discovery is constrained to the preflight subset, without any implicit fal
       assert.equal(x.options, undefined);
       assert(x.calls.includes("DENIED"));
     }
+  }
+});
+
+test("WebRTC uses the preflight STUN address and refuses a changed or non-STUN profile", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  for (const stun of [
+    "stun:1.0.0.1:3478",
+    "turn:1.0.0.1:3478",
+    "stun:other.invalid:3478",
+    "stun:1.0.0.1:5000",
+  ]) {
+    let value = stun;
+    const access = {
+      check: async () => ({
+        addresses: route.addresses,
+        deadline: Number.MAX_SAFE_INTEGER,
+        signals: [SIGNAL[0]],
+        stun: value,
+      }),
+    };
+    const x = setup(t, { access });
+    await tick();
+    if (stun === "stun:1.0.0.1:3478") {
+      assert.deepEqual(x.options.rtcConfig.iceServers, [{ urls: stun }]);
+      assert.deepEqual(x.options.turnConfig, []);
+      value = "stun:1.1.1.1:3478";
+      t.mock.timers.tick(1000);
+      await tick();
+      assert.equal(x.calls.at(-1), "ROUTE_CHANGED");
+    } else {
+      assert.equal(x.options, undefined);
+      assert(x.calls.includes("DENIED"));
+    }
+  }
+});
+
+test("an ICE check without a working channel is distinct from an absent invitee", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const access = {
+    check: async () => ({
+      addresses: route.addresses,
+      deadline: Number.MAX_SAFE_INTEGER,
+      signals: [SIGNAL[0]],
+    }),
+  };
+  const idle = setup(t, { waitForInvite: true, access });
+  const host = setup(t, { waitForInvite: true, access });
+  const guest = setup(t, { role: "guest", access });
+  await tick();
+  for (const x of [host, guest]) {
+    x.pc.iceConnectionState = "checking";
+    x.pc.dispatchEvent(new Event("iceconnectionstatechange"));
+  }
+  t.mock.timers.tick(45001);
+  await tick();
+  assert.equal(idle.calls.at(-1), "SEARCHING");
+  for (const x of [host, guest]) {
+    assert.equal(x.calls.at(-1), "NO_DIRECT_PATH");
+    assert.equal(x.sent.length, 0);
   }
 });
