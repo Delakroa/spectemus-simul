@@ -421,7 +421,7 @@ export function startProbe({
     room = joinRoom(
       {
         appId: continuous
-          ? "spectemus-p2p-video-v5"
+          ? "spectemus-p2p-video-v6"
           : admission
             ? "spectemus-p2p-video-v3"
             : "spectemus-p2p-probe-v1",

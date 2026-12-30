@@ -38,6 +38,81 @@ async function click(w, id) {
   await visible(w, id);
   await run(w, item(id) + ".click()");
 }
+// Bench only. Count draws and bytes before packetization. Never copy
+// the movie, clipboard contents, addresses or connection identifiers.
+async function watchEncoder() {
+  await run(
+    host,
+    `(()=>{
+    const state=window.encoderBench={draws:0,bytes:0};
+    const draw=CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage=function(...args) {
+      if(args[0] instanceof HTMLVideoElement) state.draws++;
+      return draw.apply(this,args);
+    };
+    const start=MediaRecorder.prototype.start;
+    MediaRecorder.prototype.start=function(...args) {
+      this.addEventListener("dataavailable",({data})=>{state.bytes+=data.size});
+      return start.apply(this,args);
+    };
+  })()`,
+  );
+}
+
+const profile = process.argv.includes("--load-profile");
+async function samplePlayers() {
+  const read = (w, id) =>
+    run(
+      w,
+      `(()=>{
+    const v=document.getElementById(${JSON.stringify(id)});
+    const q=v.getVideoPlaybackQuality();
+    const screen = {at:performance.now(),frames:q.totalVideoFrames-q.droppedVideoFrames,
+      seconds:v.currentTime,height:v.videoHeight,audio:v.webkitAudioDecodedByteCount};
+    if(window.encoderBench) {
+      const source=document.querySelector('#localPreview video');
+      screen.encoder={...window.encoderBench,source:source?.getVideoPlaybackQuality().totalVideoFrames};
+    }
+    return screen;
+  })()`,
+    );
+  const [monitor, viewer] = await Promise.all([
+    read(host, "monitorVideo"),
+    read(guest, "video"),
+  ]);
+  return { monitor, viewer };
+}
+function cadence(before, after) {
+  const rate = (a, b, key = "frames") =>
+    ((b[key] - a[key]) * 1000) / (b.at - a.at);
+  const local = rate(before.monitor, after.monitor),
+    remote = rate(before.viewer, after.viewer);
+  if (profile) {
+    const encoder = (p) => ({ ...p.monitor.encoder, at: p.monitor.at });
+    const first = encoder(before),
+      last = encoder(after);
+    const metrics = app.getAppMetrics();
+    console.log(
+      "LOAD",
+      JSON.stringify({
+        position: Math.round(after.viewer.seconds),
+        sourceFps: Math.round(rate(first, last, "source")),
+        drawsPerSecond: Math.round(rate(first, last, "draws")),
+        recorderKbps: Math.round((rate(first, last, "bytes") * 8) / 1000),
+        hostFps: +local.toFixed(2),
+        guestFps: +remote.toFixed(2),
+        cpu:
+          Math.round(
+            metrics.reduce((n, m) => n + m.cpu.percentCPUUsage, 0) * 10,
+          ) / 10,
+        workingSetsMiB: Math.round(
+          metrics.reduce((n, m) => n + m.memory.workingSetSize, 0) / 1024,
+        ),
+      }),
+    );
+  }
+  return Math.min(local, remote);
+}
 async function capture(w, key) {
   if (process.env.SPECTEMUS_UI_CAPTURE)
     writeFileSync(
@@ -139,6 +214,7 @@ async function smoke() {
     : process.argv.includes("--mov")
       ? "mov"
       : "mp4";
+  const field = process.argv.includes("--field-delay");
   const soak = process.argv.includes("--soak");
   const sustain = soak || process.argv.includes("--sustain");
   if (sustain)
@@ -150,6 +226,16 @@ async function smoke() {
         !process.argv.includes("--lose-end"),
     );
   const fullHD = process.argv.includes("--full-hd");
+  const pressure = process.argv.includes("--encoder-pressure");
+  if (pressure)
+    assert(
+      file &&
+        fullHD &&
+        field &&
+        !routes &&
+        !sustain &&
+        !process.argv.includes("--recheck"),
+    );
   const fixtures =
     file &&
     createClipFixtures(
@@ -158,10 +244,16 @@ async function smoke() {
         ? 612
         : sustain
           ? fullHD
-            ? 146
+            ? field
+              ? 210
+              : 146
             : 126
           : fullHD
-            ? 60
+            ? field
+              ? pressure
+                ? 126
+                : 100
+              : 60
             : drift
               ? 36
               : 18,
@@ -212,22 +304,141 @@ async function smoke() {
           }),
   };
   const loseEnd = process.argv.includes("--lose-end");
-  const slowLink = process.argv.includes("--slow-link");
-  let hold = false,
-    delayed = false;
-  if (slowLink) {
-    assert(file && !repeat && !routes && !loseEnd && !sustain && !drift);
+  if (online) {
+    // Sample the disposable wire only. Do not copy addresses, SDP or IDs
+    // into the test output. Return the original stats without modification.
     const connect = options.connect;
     options.connect = (opts) => {
-      const wire = connect(opts);
-      if (opts.config.role !== "guest") return wire;
+      const before = BrowserWindow.getAllWindows();
+      const wire = connect({
+        ...opts,
+        onObservation(value) {
+          opts.onObservation?.(value);
+          if (value === "ICE_UNANSWERED" || value === "ICE_REPLY") {
+            void wc
+              .executeJavaScript("window.probeCounts")
+              .then((counts) => {
+                if (
+                  Array.isArray(counts) &&
+                  counts.length === 11 &&
+                  counts.every(Number.isSafeInteger)
+                )
+                  console.log(
+                    opts.config.role,
+                    "pairs / host / srflx / out / replies / in / answered / same IP / same host / same srflx / UDP",
+                    counts,
+                  );
+              })
+              .catch(() => {});
+          }
+        },
+      });
+      const win = BrowserWindow.getAllWindows().find(
+        (w) => !before.includes(w),
+      );
+      const wc = win.webContents;
+      wc.once("did-finish-load", () => {
+        void wc
+          .executeJavaScript(
+            `(()=>{
+          const proto=RTCPeerConnection.prototype;
+          const get=proto.getStats;
+          proto.getStats=async function(...args) {
+            const stats=await get.apply(this,args);
+            const pairs=[...stats.values()].filter(s=>s.type==="candidate-pair" &&
+              (s.requestsSent || s.requestsReceived || s.responsesSent || s.responsesReceived));
+            if(pairs.length) window.probeCounts=[
+              pairs.length,
+              pairs.filter(p=>stats.get(p.remoteCandidateId)?.candidateType==="host").length,
+              pairs.filter(p=>stats.get(p.remoteCandidateId)?.candidateType==="srflx").length,
+              pairs.reduce((n,p)=>n+(p.requestsSent||0),0),
+              pairs.reduce((n,p)=>n+(p.responsesReceived||0),0),
+              pairs.reduce((n,p)=>n+(p.requestsReceived||0),0),
+              pairs.reduce((n,p)=>n+(p.responsesSent||0),0),
+              ...[null,"host","srflx"].map(type=>pairs.filter(p=>{
+                const remote=stats.get(p.remoteCandidateId);
+                return remote?.address && (!type || remote.candidateType===type) &&
+                  [...stats.values()].some(local=>local.type==="local-candidate" &&
+                    local.address===remote.address && (!type || local.candidateType===type));
+              }).length),
+              pairs.filter(p=>stats.get(p.localCandidateId)?.protocol==="udp").length
+            ];
+            return stats;
+          };
+        })()`,
+          )
+          .catch(() => {});
+      });
+      return wire;
+    };
+  }
+  const slowLink = process.argv.includes("--slow-link");
+  const recheck = process.argv.includes("--recheck");
+  let guestWire,
+    timedOut = false;
+  if (profile) assert(file && fullHD && field && !online);
+  if (recheck) assert(field && !routes && !sustain);
+  let hold = false,
+    delayed = false;
+  if (field || slowLink) {
+    assert(file && !online && !loseEnd);
+    if (field) assert(fullHD && !slowLink);
+    if (slowLink) assert(!repeat && !routes && !sustain && !drift);
+    // Sampled Windows ACK turnaround, not ping. Preserve ordered delivery,
+    // share the delay between outbound data and the return receipt.
+    const delays = [513, 304, 304, 308, 475, 563, 435, 706, 543, 307, 562, 435];
+    const connect = options.connect;
+    options.connect = (opts) => {
+      const pending = [];
+      let timer;
+      function cancel() {
+        clearTimeout(timer);
+        pending.length = 0;
+      }
+      const windows = BrowserWindow.getAllWindows();
+      const wire = connect({
+        ...opts,
+        onObservation(value) {
+          if (opts.config.role === "guest" && value === "RECHECK_TIMEOUT")
+            timedOut = true;
+          opts.onObservation?.(value);
+        },
+        onClose(reason) {
+          cancel();
+          opts.onClose(reason);
+        },
+      });
+      if (recheck && opts.config.role === "guest")
+        guestWire = BrowserWindow.getAllWindows().find(
+          (w) => !windows.includes(w),
+        );
+      function flush() {
+        if (!opts.permit()) return cancel();
+        const now = performance.now();
+        while (pending.length && pending[0].due <= now)
+          wire.post(pending.shift().bytes);
+        if (pending.length)
+          timer = setTimeout(flush, Math.max(1, pending[0].due - now));
+      }
       return {
         ...wire,
         post(bytes) {
-          if (hold && !delayed && readPacket(bytes, 4)?.kind === ACK) {
-            delayed = true;
-            setTimeout(() => wire.post(bytes), 3200);
-          } else wire.post(bytes);
+          const part = readPacket(bytes, 4);
+          const stall = slowLink && hold && !delayed && part.kind === ACK;
+          if (stall) delayed = true;
+          const due =
+            performance.now() +
+            (field ? delays[part.seq % delays.length] / 2 : stall ? 3200 : 0);
+          pending.push({ bytes, due });
+          if (pending.length === 1) flush();
+        },
+        leave() {
+          cancel();
+          return wire.leave();
+        },
+        close() {
+          cancel();
+          wire.close();
         },
       };
     };
@@ -363,6 +574,10 @@ async function smoke() {
         "peer chat",
       );
       const voiceMode = item("voiceState") + ".dataset.mode";
+      assert.equal(
+        await run(w, item("listen") + ".textContent"),
+        "Слушать собеседника",
+      );
       await click(w, "listen");
       await until(w, voiceMode + "==='listen'", "listen only");
       assert.equal(await run(w, "window.captureCalls"), 0);
@@ -392,7 +607,24 @@ async function smoke() {
         "incoming voice",
       );
     for (const w of [host, guest]) {
-      await click(w, "speak");
+      assert.equal(
+        await run(w, item("listen") + ".textContent"),
+        "Выключить микрофон",
+      );
+      await click(w, "listen");
+      await until(
+        w,
+        item("voiceState") + ".dataset.mode==='listen'",
+        "muted without leaving",
+      );
+      assert(
+        await run(
+          w,
+          "window.syntheticMic.readyState==='ended' && window.captureCalls===2",
+        ),
+      );
+      await click(w, "listen");
+      await until(w, item("voiceState") + ".dataset.mode==='off'", "voice off");
       assert(await run(w, "window.syntheticMic.readyState==='ended'"));
       assert(!w.stats.report().includes("Привет"));
     }
@@ -562,6 +794,7 @@ async function smoke() {
       })()`,
       );
     }
+    if (profile) await watchEncoder();
     await clip.start(repeat ? "replace-invalid" : "movie");
     if (repeat)
       console.log(
@@ -633,6 +866,123 @@ async function smoke() {
       await wait(400);
     }
     console.log("Host minus guest, ms:", JSON.stringify(differences));
+    if (field) {
+      const auto = JSON.parse(guest.stats.report()).screen;
+      console.log("Field auto", auto);
+      assert(
+        auto.height >= 720 && auto.fps >= 18,
+        "low auto quality under sustained delay",
+      );
+      await run(
+        host,
+        "el('streamQuality').value='1080';el('streamQuality').dispatchEvent(new Event('change',{bubbles:true}))",
+      );
+      await until(
+        guest,
+        "el('video').videoHeight===1080 && !el('video').paused",
+        "Full HD at field latency",
+      );
+      if (profile) app.getAppMetrics(); // Seed the CPU usage interval.
+      let previous = await samplePlayers();
+      let lowCadence = 0;
+      for (let i = 0; i < 6; i++) {
+        await wait(4000);
+        const { screen: s, stage } = JSON.parse(guest.stats.report());
+        const current = await samplePlayers();
+        const fps = cadence(previous, current);
+        const delta = await sample();
+        console.log(
+          "Manual h/fps/reserve/waits/drift",
+          s.height,
+          s.fps,
+          s.bufferMs,
+          s.waits,
+          delta,
+        );
+        assert.equal(stage, "TRANSFER");
+        assert(
+          current.viewer.seconds > previous.viewer.seconds + 3 &&
+            current.viewer.audio > previous.viewer.audio &&
+            Math.abs(delta) < 350,
+        );
+        assert(s.height === 1080 && s.bufferMs >= 2500);
+        if (!(s.fps >= 18 && fps >= 18)) lowCadence++;
+        previous = current;
+      }
+      // Keep all six intervals on a cadence dip; do not turn recovery into a pass.
+      assert.equal(lowCadence, 0, "low playback cadence on host or guest");
+      noFurtherSearch();
+      if (recheck) {
+        const sourcePosition = () =>
+          run(
+            host,
+            "document.querySelector('#localPreview video').currentTime",
+          );
+        const beforeBreak = await sourcePosition();
+        // Only this disposable loopback wire. The real verifier must
+        // refuse to send during ICE revalidation; never force success.
+        await guestWire.webContents.executeJavaScript(`(()=>{
+          const proto = RTCPeerConnection.prototype;
+          const original = proto.getStats;
+          proto.getStats = async function(...args) {
+            const stats = new Map(await original.apply(this,args));
+            for (const [k,v] of stats)
+              if(v.type==="candidate-pair" && v.state==="succeeded")
+                stats.set(k,{...v,state:"in-progress"});
+            return stats;
+          };
+        })()`);
+        for (let i = 0; i < 200 && !timedOut; i++) await wait(100);
+        assert(timedOut, "no ICE timeout");
+        for (const side of [host, guest]) {
+          for (
+            let i = 0;
+            i < 300 && JSON.parse(side.stats.report()).attempts === 1;
+            i++
+          )
+            await wait(100);
+          assert.equal(JSON.parse(side.stats.report()).attempts, 2);
+        }
+        await until(
+          guest,
+          "el('video').currentTime>2 && !el('video').paused && el('video').webkitAudioDecodedByteCount>0",
+          "same movie after ICE timeout",
+          30000,
+        );
+        for (const side of [host, guest]) {
+          const s = JSON.parse(side.stats.report());
+          assert.equal(s.attempts, 2);
+          assert.equal(s.stage, "TRANSFER");
+        }
+        const afterBreak = await sourcePosition();
+        assert(
+          Math.abs(afterBreak - beforeBreak) < 12,
+          "recovery skipped or rewound the scene",
+        );
+        const resumed = await samplePlayers();
+        await wait(3000);
+        const next = await samplePlayers();
+        for (const role of ["viewer", "monitor"]) {
+          assert(
+            next[role].audio > resumed[role].audio,
+            role + " audio did not resume",
+          );
+          assert(
+            next[role].seconds > resumed[role].seconds,
+            role + " video stalled",
+          );
+        }
+        assert(
+          cadence(resumed, next) >= 18,
+          "low playback cadence after recovery",
+        );
+        console.log(
+          "RECHECK_TIMEOUT: both peers resumed in the same room",
+          beforeBreak,
+          afterBreak,
+        );
+      }
+    }
     assert(Math.max(...differences.map(Math.abs)) < 350);
     if (fullHD) {
       const inspect = async (h) => {
@@ -648,6 +998,60 @@ async function smoke() {
         );
       };
       await inspect(1080);
+      if (pressure) {
+        // Drop actual capture requests in this disposable renderer only.
+        // Neither the playback counters nor any network checks are mocked.
+        await run(
+          host,
+          `(()=>{
+          const proto=CanvasCaptureMediaStreamTrack.prototype;
+          const frame=proto.requestFrame;
+          let n=0;
+          window.skipped=0;
+          proto.requestFrame=function(){
+            if(this.canvas.height===1080 && ++n%6){ window.skipped++; return; }
+            return frame.call(this);
+          };
+          window.releasePressure=()=>{proto.requestFrame=frame};
+        })()`,
+        );
+        await until(
+          guest,
+          "el('video').videoHeight===720",
+          "backoff to 720p",
+          30000,
+        );
+        assert(
+          await run(
+            host,
+            "window.skipped>30 && el('streamQuality').value==='1080'",
+          ),
+        );
+        await run(host, "window.releasePressure()");
+        await wait(1000);
+        const before = await samplePlayers();
+        await wait(4000);
+        const after = await samplePlayers();
+        assert.equal(after.viewer.height, 720);
+        assert(
+          after.viewer.audio > before.viewer.audio &&
+            cadence(before, after) >= 18,
+        );
+        await until(
+          guest,
+          "el('video').videoHeight===1080",
+          "stable return to 1080p",
+          40000,
+        );
+        const restored = await samplePlayers();
+        await wait(4000);
+        const end = await samplePlayers();
+        assert(end.viewer.height === 1080 && cadence(restored, end) >= 18);
+        noFurtherSearch();
+        console.log(
+          "Capture pressure: full HD -> smooth HD -> full HD without reconnect",
+        );
+      }
       for (const h of [360, 720, 1080, 0]) {
         await run(
           host,
@@ -657,19 +1061,22 @@ async function smoke() {
       }
     }
     if (sustain) {
-      let last = 0,
-        audioBytes = 0,
+      let previous = await samplePlayers(),
+        minFps = Infinity,
         maxMs = 0,
         hd = 0;
       const samples = soak ? 149 : 27;
       for (let n = 0; n < samples; n++) {
         await wait(4000);
-        const info = await run(
-          guest,
-          "(()=>{const v=el('video');return [v.currentTime,v.videoHeight,v.webkitAudioDecodedByteCount]})()",
+        const current = await samplePlayers();
+        const fps = cadence(previous, current);
+        const { height, seconds, audio } = current.viewer;
+        const stalled = !(
+          seconds > previous.viewer.seconds + 2 && audio > previous.viewer.audio
         );
+        minFps = Math.min(minFps, fps);
         const delta = Math.abs(await sample());
-        if (info[0] <= last + 2 || delta >= 550) {
+        if (stalled || delta >= 550) {
           for (const [w, name] of [
             [host, "monitorVideo"],
             [guest, "video"],
@@ -683,19 +1090,18 @@ async function smoke() {
             );
         }
         assert(
-          info[0] > last + 2 && info[2] > audioBytes && Number.isFinite(delta),
+          !stalled && Number.isFinite(delta),
           "stalled during sustained viewing",
         );
-        audioBytes = info[2];
-        if (info[1] >= 720) hd++;
-        last = info[0];
+        previous = current;
+        if (height >= 720) hd++;
         maxMs = Math.max(maxMs, delta);
         if (n % 5 === 1) {
           const metrics = app.getAppMetrics();
           console.log(
             "Elapsed / guest height / drift ms / combined working sets MiB",
-            Math.round(last),
-            info[1],
+            Math.round(seconds),
+            height,
             delta,
             Math.round(
               metrics.reduce((n, m) => n + m.memory.workingSetSize, 0) / 1024,
@@ -709,10 +1115,18 @@ async function smoke() {
         "of " + samples + ", maximum sampled drift ms",
         maxMs,
       );
+      console.log("Minimum paired FPS over 4-second intervals", minFps);
+      if (field)
+        assert(minFps >= 18, "low sustained playback cadence on host or guest");
       assert(maxMs < 550 && hd > 0);
       if (fullHD)
-        assert(hd >= Math.floor(samples * 0.8), "lost HD on local connection");
-      await visible(host, "choose");
+        assert(hd >= Math.ceil(samples * 0.8), "lost HD on local connection");
+      await until(
+        host,
+        item("choose") + "?.offsetWidth",
+        "sustained end",
+        field ? 62000 : 40000,
+      );
       for (const [w, id] of [
         [host, "monitorVideo"],
         [guest, "video"],
@@ -801,6 +1215,14 @@ async function smoke() {
     );
   }
   if (liveRoute) {
+    // Interrupt a plain pause before the guest can see the buffered tail.
+    // A seek resets the checkpoint, so exercise that separately below.
+    await click(host, "pause");
+    const position =
+      "document.querySelector('#localPreview video').currentTime";
+    const ahead = await run(host, position);
+    const shown = await run(guest, "el('video').currentTime");
+    assert(ahead > shown + 3);
     // Model only the DOM fullscreen boundary. Keep the system desktop untouched.
     await run(
       changed,
@@ -813,6 +1235,18 @@ async function smoke() {
     await changePath();
 
     assert(await run(host, "!!document.querySelector('#localPreview video')"));
+    await until(
+      host,
+      "!el('pause').disabled && !document.querySelector('#localPreview video').seeking",
+      "restored controls at pause",
+    );
+    assert(
+      await run(host, "document.querySelector('#localPreview video').paused"),
+    );
+    const restored = await run(host, position);
+    console.log("Paused / displayed / recovered", ahead, shown, restored);
+    assert(restored < ahead - 2 && restored >= shown - 3);
+    await click(host, "pause");
     await until(
       guest,
       "el('video').currentTime>1 && !el('video').paused && el('video').getVideoPlaybackQuality().totalVideoFrames>8 && el('video').webkitAudioDecodedByteCount>0",

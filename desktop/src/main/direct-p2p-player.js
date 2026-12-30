@@ -42,12 +42,12 @@ function directReserve(ranges, position) {
 
 // A sealed short hole in the ordered WebM timeline cannot refill. Play
 // the remaining frames first. Never jump to the live edge or over a long gap.
-function directGap(ranges, position, end) {
-  if (position <= 0 || !Number.isFinite(position)) return;
+function directGap(ranges, position, end, movie = false) {
+  if (position < 0 || !Number.isFinite(position)) return;
   for (let i = 1; i < ranges.length; i++) {
     const before = ranges.end(i - 1),
       after = ranges.start(i);
-    if (position < ranges.start(i - 1) || position >= after) continue;
+    if (position + 0.05 < ranges.start(i - 1) || position >= after) continue;
     if (
       after - before > 0.75 ||
       after <= before ||
@@ -55,21 +55,28 @@ function directGap(ranges, position, end) {
     )
       return;
     if (position >= before - 0.045) return after + 0.001;
-    if (before - position < 2) return "drain";
+    // The following range cannot fill a sealed gap. Let even the initial
+    // range play if it is shorter than the refill target.
+    if (before - position < (movie ? 7.8 : 2)) return "drain";
   }
 }
-function createDirectBuffer() {
-  let target = 1.65;
+function createDirectBuffer(movie = false) {
+  // 0.7.2 startup reserve. Leave headroom below the hard MSE ceiling.
+  let target = movie ? 5.8 : 1.65;
   let catchUp = false;
   let refillAt = -Infinity,
-    reserve = 2;
+    reserve = movie ? 5.8 : 2;
   return (ahead, end) => {
     if (end) {
       target = 0;
       catchUp = false;
     } else if (ahead < 0.2 && !target) {
       const now = performance.now();
-      reserve = now - refillAt < 20000 ? Math.min(3.5, reserve + 0.5) : 2;
+      reserve = movie
+        ? 7.8
+        : now - refillAt < 20000
+          ? Math.min(3.5, reserve + 0.5)
+          : 2;
       refillAt = now;
       target = reserve;
     }
@@ -109,10 +116,28 @@ function createDisplayedParts() {
 function createMonitorAlignment() {
   const ends = new Map();
   let trend = 0;
-  return (seq, ranges, guest, local) => {
+  let estimate;
+  return (seq, ranges, guest, local, elapsed) => {
     if (ranges.length) ends.set(seq + 1, ranges.end(ranges.length - 1));
     if (ends.size > 192) ends.delete(ends.keys().next().value);
-    const gap = ends.get(guest) - ends.get(local);
+    let gap = ends.get(guest) - ends.get(local);
+    // Compare the same presentation instant. A receipt describes a frame
+    // before its return trip. Filter quantised fragment boundaries and
+    // ignore outliers; never advance the recovery checkpoint by this estimate.
+    if (
+      Number.isFinite(elapsed) &&
+      Number.isFinite(gap) &&
+      elapsed < 1000 &&
+      Math.abs(gap) < 0.6
+    ) {
+      const current = gap + Math.min(0.3, elapsed / 2000);
+      estimate =
+        estimate === undefined ? current : estimate * 0.85 + current * 0.15;
+      if (Math.abs(estimate) > 0.075)
+        return 1 + Math.max(-0.025, Math.min(0.025, estimate * 0.1));
+      return undefined;
+    }
+    estimate = undefined;
     if (!Number.isFinite(gap) || Math.abs(gap) < 0.3) {
       trend = 0;
       return undefined;
@@ -282,7 +307,12 @@ function createDirectPlayer(api, el) {
   }
   function update(r) {
     if (r !== run || !r.hasMedia || video.ended) return;
-    const gap = directGap(video.buffered, video.currentTime, r.end);
+    const gap = directGap(
+      video.buffered,
+      video.currentTime,
+      r.end,
+      api.waitForEnd && r.demo === false,
+    );
     if (typeof gap === "number" && !video.seeking && !r.blocked) {
       video.currentTime = gap;
     }
@@ -317,7 +347,7 @@ function createDirectPlayer(api, el) {
       });
     }
   }
-  api.onPart(async (id, seq, bytes, demo, guestPrefix) => {
+  api.onPart(async (id, seq, bytes, demo, guestPrefix, elapsed) => {
     // END confirms delivery, not presentation. Leave the guest buffer alone
     // until the host actually starts the next movie.
     if (run?.end && run.nextId === id && id) authorize(id, false, true);
@@ -334,6 +364,7 @@ function createDirectPlayer(api, el) {
     try {
       if (seq === 0 && typeof demo === "boolean") {
         r.demo = demo;
+        if (api.waitForEnd && !demo) r.policy = createDirectBuffer(true);
         video.muted = demo || movieAudio.muted;
         video.volume = demo ? 0.1 : movieAudio.volume;
         el("volume").value = String(video.volume);
@@ -369,7 +400,13 @@ function createDirectPlayer(api, el) {
       if (bytes.length) {
         r.count = r.displayed.appended(seq, r.buffer.buffered);
         if (api.isMonitor && Number.isSafeInteger(guestPrefix)) {
-          r.syncRate = r.align(seq, r.buffer.buffered, guestPrefix, r.count);
+          r.syncRate = r.align(
+            seq,
+            r.buffer.buffered,
+            guestPrefix,
+            r.count,
+            elapsed,
+          );
           update(r);
         }
       } else if (api.waitForEnd && !video.ended) {

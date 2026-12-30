@@ -125,6 +125,8 @@ export function createTogetherSession({
     )
       return entry.confirmRoute(args[0]);
     if (run.role === "host") {
+      if (cmd === "failVideo" && args.length === 2 && args[1] === "CONGESTION")
+        return entry.failVideo(...args);
       if (cmd === "copy" && args.length === 1) return entry.copy(args[0]);
       if (cmd === "qr" && args.length === 1) return entry.qr(args[0]);
       if (cmd === "decide" && args.length === 2) return entry.decide(...args);

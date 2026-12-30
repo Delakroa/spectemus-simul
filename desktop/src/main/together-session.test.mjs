@@ -154,7 +154,8 @@ test("legacy and expired signed invitations stop before discovery", async (t) =>
   for (const [phase, version] of [
     ["incompatible"],
     ["incompatible", 4],
-    ["expired", 5],
+    ["incompatible", 5],
+    ["expired", 6],
   ]) {
     const issuedAt =
       Math.floor(Date.now() / 1000) - (phase === "expired" ? 1000 : 0);
@@ -218,7 +219,9 @@ test("route change cancels a pending send with a pause, not an ACK or a failed m
   const message = host.invoke("chat", id, socialId, "outgoing");
   assert(called);
   const pending = host.invoke("sendPart", id, grant, 0, Uint8Array.of(42));
+  const pending2 = host.invoke("sendPart", id, grant, 1, Uint8Array.of(43));
   h.onClose("LINK_LOST");
+  assert.deepEqual(await pending2, { recovering: true });
   ack.resolve(true);
   assert.equal(await message, false);
   assert.equal(host.room.admitted(id, socialId), false);

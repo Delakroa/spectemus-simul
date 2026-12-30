@@ -84,10 +84,10 @@ test("no delivery before admission, through a failed path check, or after revoca
   assert(!(await pending));
   assert.deepEqual(sent, ["yes"]);
 });
-test("RC3 has finite byte and fragment budgets, including through wire replacement", () => {
+test("RC4 has finite byte and fragment budgets, including through wire replacement", () => {
   let now = 0;
-  const bytes = createVideoBudget(() => now, true, 5),
-    count = createVideoBudget(() => now, true, 5);
+  const bytes = createVideoBudget(() => now, true, 6),
+    count = createVideoBudget(() => now, true, 6);
   for (let i = 0; i < 320; i++) assert(bytes(49152));
   for (let i = 0; i < 512; i++) assert(count(1));
   assert(!bytes(1));

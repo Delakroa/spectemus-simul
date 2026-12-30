@@ -7,6 +7,7 @@ import {
   END,
   ACK,
   MAX_PAYLOAD,
+  MEDIA_WINDOW,
   WINDOW_BYTES,
   WINDOW_MS,
   WINDOW_PARTS,
@@ -227,8 +228,9 @@ test("a stalled acknowledgement closes and settles the sender", async (t) => {
   assert.equal(log.aborts, 1);
 });
 
-function transport(role) {
+function transport(role, continuous = false, onReceive) {
   let live = true,
+    leave,
     post,
     enable,
     allowed = true;
@@ -245,10 +247,13 @@ function transport(role) {
     () => {
       live = false;
     },
+    continuous,
   );
   const api = {
+    onLeave: (fn) => (leave = fn),
     permit: async () => allowed,
     receive: async (data) => {
+      await onReceive?.(data);
       received.push(data);
       return true;
     },
@@ -259,6 +264,10 @@ function transport(role) {
     sent,
     received,
     channel,
+    leave: () => {
+      allowed = false;
+      leave?.();
+    },
     enable: () => enable(),
     post: (bytes) => post(bytes),
     expire() {
@@ -273,6 +282,106 @@ function transport(role) {
     },
   };
 }
+test("room: the stall timer measures lack of progress, not the age of queued packets", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = setup(t, "host", { continuous: true }),
+    g = setup(t, "guest", { continuous: true });
+  const sends = Array.from({ length: MEDIA_WINDOW }, (_, i) =>
+    h.gate.send(h.gate.id, i, Uint8Array.of(i)),
+  );
+  for (const p of h.log.posted) assert(g.gate.receive(p));
+  for (let i = 0; i < MEDIA_WINDOW; i++) {
+    t.mock.timers.tick(460);
+    assert(g.gate.appended(g.gate.id, i, i + 1));
+    assert(h.gate.receive(g.log.posted.shift()));
+  }
+  assert((await Promise.all(sends)).every(Boolean));
+  assert.equal(h.log.aborts + g.log.aborts, 0);
+});
+test("room: pause a large batch at the SCTP limit and recheck after drain", async () => {
+  const h = transport("host", true);
+  let peak = 0,
+    checks = 0;
+  const send = h.channel.send;
+  h.channel.send = (data) => {
+    send(data);
+    h.channel.bufferedAmount += data.byteLength;
+    peak = Math.max(peak, h.channel.bufferedAmount);
+    queueMicrotask(() => {
+      h.channel.bufferedAmount = 0;
+    });
+  };
+  h.connect(async () => {
+    checks++;
+    return true;
+  });
+  h.enable();
+  await Promise.all(
+    Array.from({ length: MEDIA_WINDOW }, (_, i) =>
+      h.post(packet(DATA, i, new Uint8Array(MAX_PAYLOAD), 4)),
+    ),
+  );
+  assert(peak <= 96 * 1024, "SCTP high-water mark was exceeded: " + peak);
+  assert(checks > 2);
+  assert.deepEqual(
+    h.sent.map((x) => readPacket(x, 4).seq),
+    Array.from({ length: MEDIA_WINDOW }, (_, i) => i),
+  );
+});
+test("room: a queued batch cannot inherit permission from the previous route check", async () => {
+  const h = transport("host", true);
+  const first = Promise.withResolvers();
+  let checks = 0;
+  h.connect(() => (++checks === 1 ? first.promise : Promise.resolve(false)));
+  h.enable();
+  const initial = h.post(packet(DATA, 0, Uint8Array.of(1), 4));
+  for (let i = 1; i < MEDIA_WINDOW; i++)
+    await h.post(packet(DATA, i, Uint8Array.of(i), 4));
+  assert.equal(h.sent.length, 0);
+  first.resolve(true);
+  await initial;
+  assert.equal(checks, 2);
+  assert.deepEqual(
+    h.sent.map((x) => readPacket(x, 4).seq),
+    [0],
+  );
+  assert(!h.active());
+});
+test("inbound credits are reusable while a later IPC delivery is pending", async () => {
+  const slow = Promise.withResolvers();
+  const g = transport("guest", true, (data) =>
+    readPacket(data, 4).seq === 11 ? slow.promise : undefined,
+  );
+  g.connect();
+  g.enable();
+  const push = (seq) =>
+    g.channel.onmessage({
+      data: packet(DATA, seq, new Uint8Array(1000), 4).buffer,
+    });
+  const pending = Array.from({ length: MEDIA_WINDOW }, (_, i) => push(i));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(g.received.length, 11);
+  pending.push(push(12), push(13));
+  slow.resolve();
+  await Promise.all(pending);
+  assert(g.active());
+  assert.deepEqual(
+    g.received.map((x) => readPacket(x, 4).seq),
+    Array.from({ length: 14 }, (_, i) => i),
+  );
+});
+test("pending video cannot tear down the checked leave notification", async () => {
+  const h = transport("host", true);
+  const check = Promise.withResolvers();
+  h.connect(() => check.promise);
+  h.enable();
+  const sending = h.post(packet(DATA, 0, Uint8Array.of(1), 4));
+  h.leave();
+  check.resolve(true);
+  await sending;
+  assert.equal(h.sent.length, 0);
+  assert(h.active());
+});
 test("before approval neither role can send nor process video", async () => {
   const data = packet(DATA, 0, new Uint8Array(2));
   const h = transport("host"),
@@ -322,6 +431,81 @@ test("only host data and guest receipts, no send on congestion", async () => {
   assert.equal(slow.sent.length, 0);
 });
 
+test("room: bounded pump feeds one append at a time; END waits for all receipts", async (t) => {
+  const opts = { continuous: true, offset: 317 };
+  const h = setup(t, "host", opts),
+    g = setup(t, "guest", opts);
+  const sends = Array.from({ length: MEDIA_WINDOW }, (_, i) =>
+    h.gate.send(h.gate.id, i, Uint8Array.of(i)),
+  );
+  assert.equal(h.log.posted.length, MEDIA_WINDOW);
+  assert.equal(h.gate.send(h.gate.id, MEDIA_WINDOW, Uint8Array.of(12)), false);
+  for (const p of h.log.posted.splice(0)) assert(g.gate.receive(p));
+  assert.equal(g.log.received.length, 1);
+  assert.equal(g.gate.appended(g.gate.id, 1, 1), false);
+  assert.equal(g.gate.appended("stale", 0, 1), false);
+  for (let i = 0; i < MEDIA_WINDOW; i++) {
+    assert.equal(g.log.received.length, i + 1);
+    assert.deepEqual(g.log.received[i], [
+      g.gate.id,
+      i,
+      Uint8Array.of(i),
+      false,
+    ]);
+    assert(g.gate.appended(g.gate.id, i, i + 1));
+    assert(h.gate.receive(g.log.posted.shift()));
+    assert.deepEqual(await sends[i], { displayed: i + 1 });
+  }
+  const end = h.gate.send(h.gate.id, MEDIA_WINDOW, new Uint8Array());
+  assert.equal(
+    h.gate.send(h.gate.id, MEDIA_WINDOW + 1, Uint8Array.of(7)),
+    false,
+  );
+  assert(g.gate.receive(h.log.posted.shift()));
+  assert(g.gate.appended(g.gate.id, MEDIA_WINDOW, MEDIA_WINDOW));
+  assert(h.gate.receive(g.log.posted.shift()));
+  assert.deepEqual(await end, { displayed: MEDIA_WINDOW });
+  assert.equal(h.log.aborts + g.log.aborts, 0);
+});
+
+test("room: reject an out-of-order ACK, early END, replay or overflow and settle every credit", async (t) => {
+  for (const action of ["ack", "close", "timeout"]) {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const h = setup(t, "host", { continuous: true });
+    const sends = [0, 1, 2].map((i) =>
+      h.gate.send(h.gate.id, i, Uint8Array.of(i)),
+    );
+    if (action === "ack") assert(!h.gate.receive(receipt(1, 1, 4)));
+    if (action === "close") h.gate.close();
+    if (action === "timeout") t.mock.timers.tick(5501);
+    assert.deepEqual(await Promise.all(sends), [false, false, false]);
+    assert.equal(h.log.aborts, action === "close" ? 0 : 1);
+    assert(!h.gate.receive(receipt(0, 0, 4)));
+    t.mock.timers.reset();
+  }
+  for (const action of ["end", "replay", "overflow"]) {
+    const g = setup(t, "guest", { continuous: true });
+    for (let i = 0; i < MEDIA_WINDOW - 1; i++)
+      assert(g.gate.receive(packet(DATA, i, Uint8Array.of(i), 4)));
+    if (action === "overflow")
+      assert(
+        g.gate.receive(packet(DATA, MEDIA_WINDOW - 1, Uint8Array.of(1), 4)),
+      );
+    const wrong =
+      action === "end"
+        ? packet(END, MEDIA_WINDOW - 1, new Uint8Array(), 4)
+        : packet(
+            DATA,
+            action === "replay" ? 0 : MEDIA_WINDOW,
+            Uint8Array.of(5),
+            4,
+          );
+    assert(!g.gate.receive(wrong));
+    assert(!g.gate.appended(g.gate.id, 0, 0));
+    assert.equal(g.log.received.length, 1);
+    assert.equal(g.log.aborts, 1);
+  }
+});
 test("v4 rejects empty movies and replay; test tone is marked only on first part", (t) => {
   const bytes = Uint8Array.of(1);
   const opts = { continuous: true, offset: MAX_PARTS + 7 };

@@ -1,7 +1,7 @@
 import { END, ACK, readPacket } from "../main/p2p-video-packet.mjs";
 
-export const P2P_VERSION = "0.8.0-rc.3";
-export const P2P_BUILD = P2P_VERSION + " · SPS-775";
+export const P2P_VERSION = "0.8.0-rc.4";
+export const P2P_BUILD = P2P_VERSION + " · SPS-776";
 const reasons = new Set([
   "ROUTE_CHANGED",
   "NOT_DIRECT",
@@ -27,13 +27,14 @@ export function previewDiagnostics(write = () => {}) {
   let screen,
     route,
     lastAckMs,
-    sentAt,
     peakAckMs,
     speed,
     bytes = 0,
     measuredAt;
+  const sentAt = new Map();
   function clearSample() {
-    screen = route = lastAckMs = sentAt = peakAckMs = speed = undefined;
+    sentAt.clear();
+    screen = route = lastAckMs = peakAckMs = speed = undefined;
     bytes = 0;
     measuredAt = performance.now();
   }
@@ -50,7 +51,7 @@ export function previewDiagnostics(write = () => {}) {
   function summary() {
     return {
       build: P2P_BUILD,
-      protocol: 5,
+      protocol: 6,
       platform: process.platform,
       arch: process.arch,
       role,
@@ -185,8 +186,10 @@ export function previewDiagnostics(write = () => {}) {
         onClose(reason) {
           if (current === generation) {
             generation++;
-            lastStop = reasons.has(reason) ? reason : "UNKNOWN";
-            stage = "STOPPED";
+            if (stage !== "RECOVERING" || reason !== "CLOSED") {
+              lastStop = reasons.has(reason) ? reason : "UNKNOWN";
+              stage = "STOPPED";
+            }
             log();
           }
           options.onClose(reason);
@@ -204,7 +207,7 @@ export function previewDiagnostics(write = () => {}) {
         const now = performance.now();
         if (part.kind !== ACK) {
           if (part.kind !== END) {
-            if (role === "host") sentAt = now;
+            if (role === "host") sentAt.set(part.seq, now);
             bytes += part.payload.length;
             if (now - measuredAt >= 2000) {
               speed = Math.round((bytes * 8) / (now - measuredAt));
@@ -214,10 +217,10 @@ export function previewDiagnostics(write = () => {}) {
           }
           return;
         }
-        if (sentAt !== undefined) {
-          lastAckMs = Math.round(now - sentAt);
+        if (sentAt.has(part.seq)) {
+          lastAckMs = Math.round(now - sentAt.get(part.seq));
           peakAckMs = Math.max(peakAckMs ?? 0, lastAckMs);
-          sentAt = undefined;
+          sentAt.delete(part.seq);
         }
         const first = stage !== "TRANSFER";
         stage = "TRANSFER";

@@ -481,10 +481,11 @@ for (const extra of [
 ])
   assert.equal(validateP2pHeader({ ...header, ...extra }), false);
 assertValid(validateP2p, p2pFixture, "P2P invite");
+assertValid(validateP2p, { ...p2pFixture, mediaVersion: 6 }, "P2P RC4 invite");
 assertValid(validateP2p, { ...p2pFixture, mediaVersion: 5 }, "P2P RC3 invite");
 assertValid(validateP2p, { ...p2pFixture, mediaVersion: 4 }, "P2P room invite");
 for (const extra of [
-  { mediaVersion: 6 },
+  { mediaVersion: 7 },
   { mediaVersion: 3 },
   { mediaVersion: "4" },
   { schemaVersion: 2 },

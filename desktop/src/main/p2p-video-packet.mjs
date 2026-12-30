@@ -1,4 +1,5 @@
 // Ordered data channel 44. Ordered sequence across movies in v4, no file metadata.
+export const MEDIA_WINDOW = 12;
 export const MAX_PAYLOAD = 48 * 1024;
 export const WINDOW_MS = 30_000;
 export const WINDOW_BYTES = 3 * 1024 * 1024;

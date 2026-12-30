@@ -36,7 +36,7 @@ function invalid() {
   throw Error("P2P_INVITE_INVALID");
 }
 function validate(payload) {
-  const keys = [4, 5].includes(payload?.mediaVersion)
+  const keys = [4, 5, 6].includes(payload?.mediaVersion)
     ? continuousFields
     : fields;
   if (

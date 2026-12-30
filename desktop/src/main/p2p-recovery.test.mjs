@@ -71,7 +71,7 @@ async function setup(t, auto = true, together = false) {
     assert(h.permit() && g.permit());
     return { binding, request, decision, receipt };
   }
-  const send = async (seq = 0) => {
+  const send = async (seq = 0, displayed = 0) => {
     const [h, g] = pair();
     const pending = host.sendPart(
       host.snapshot().connection.mediaId,
@@ -79,7 +79,7 @@ async function setup(t, auto = true, together = false) {
       Uint8Array.of(42),
     );
     assert(g.receive(h.frames.shift()));
-    assert(guest.appended(guest.snapshot().connection.mediaId, seq));
+    assert(guest.appended(guest.snapshot().connection.mediaId, seq, displayed));
     assert(h.receive(g.frames.shift()));
     assert(await pending);
   };
@@ -363,7 +363,7 @@ test("route approval is local, one-use and scoped to the exact recovery and path
   assert(b.guest.confirmRoute(next));
   assert(b.pair()[1].authorizePath(third));
   b.admit();
-  await b.send();
+  await b.send(0, 1); // Actual playback restores the short first-retry delay.
   b.drop();
   b.advance(750);
   assert(b.pair()[1].authorizePath(third));
@@ -414,6 +414,39 @@ test("the original approved path is still valid when restored before confirmatio
   assert(b.host.confirmRoute(b.host.snapshot().connection.routeRequestId));
   assert(b.pair()[0].authorizePath("A"));
   b.admit();
+});
+
+test("a receipt without displayed video does not restart the continuous retry budget", async (t) => {
+  const b = await setup(t, true, true);
+  b.admit(true);
+  for (let n = 0; n <= 8; n++) {
+    await b.send();
+    b.drop();
+    b.advance(Math.min(8000, 750 * 2 ** n));
+    if (n < 8) b.admit();
+  }
+  assert.equal(b.wires.host.length, 9);
+  assert.equal(b.wires.guest.length, 9);
+});
+test("room: congestion suspends the current host stream and revokes all in-flight sends", async (t) => {
+  const b = await setup(t, true, true);
+  b.admit(true);
+  await b.send();
+  const [h, g] = b.pair();
+  const id = b.host.snapshot().connection.mediaId;
+  const sends = [1, 2, 3].map((i) => b.host.sendPart(id, i, Uint8Array.of(i)));
+  b.host.failVideo("stale", "CONGESTION");
+  assert.equal(b.host.snapshot().connection.phase, "ADMITTED");
+  b.host.failVideo(id, "CONGESTION");
+  assert.equal(b.host.snapshot().connection.phase, "RECOVERING");
+  assert.deepEqual(await Promise.all(sends), [false, false, false]);
+  assert(h.closed);
+  g.onClose("LINK_LOST");
+  b.advance(750);
+  b.admit();
+  b.host.failVideo(id);
+  assert.equal(b.host.snapshot().connection.phase, "ADMITTED");
+  await b.send();
 });
 
 for (const part of ["data", "end"])

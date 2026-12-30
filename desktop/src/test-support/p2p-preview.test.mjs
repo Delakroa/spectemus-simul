@@ -41,7 +41,7 @@ test("preview reports only counters and fixed codes, not a room or payload", () 
   handlers.onClose("private");
   assert.deepEqual(report(), {
     build: P2P_BUILD,
-    protocol: 5,
+    protocol: 6,
     platform: process.platform,
     arch: process.arch,
     role: "host",
@@ -160,6 +160,14 @@ test("journal records completed transfers and actual timeout without room or med
   assert.equal(JSON.parse(stats.report()).lastStop, "RECOVERY_TIMEOUT");
 });
 
+test("closing the old wire during congestion preserves a pending recovery", () => {
+  const stats = previewDiagnostics();
+  stats.select("host");
+  const { handlers } = attach(stats);
+  stats.observe({ connection: { phase: "RECOVERING" } });
+  handlers.onClose("CLOSED");
+  assert.equal(JSON.parse(stats.report()).stage, "RECOVERING");
+});
 test("late wire teardown cannot replace the timeout with CLOSED", () => {
   const stats = previewDiagnostics();
   stats.select("guest");

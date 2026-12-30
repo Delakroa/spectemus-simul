@@ -9,6 +9,30 @@ function script(name) {
     "utf8",
   );
 }
+test("RC4: drain before a sealed hole at startup and on refill, without counting future ranges", () => {
+  const gap = runInNewContext(script("player") + ";directGap");
+  for (const [position, end] of [
+    [0, 4],
+    [12, 18.5],
+  ]) {
+    const ranges = {
+      length: 2,
+      start: (i) => (i ? end + 0.1 : position),
+      end: (i) => (i ? end + 1 : end),
+    };
+    assert.equal(gap(ranges, position, false, true), "drain");
+    assert.equal(gap(ranges, end, false, true), end + 0.1 + 0.001);
+    assert.equal(
+      gap(
+        { ...ranges, start: (i) => (i ? end + 0.8 : position) },
+        position,
+        false,
+        true,
+      ),
+      undefined,
+    );
+  }
+});
 test("RC3: drain a short sealed hole without counting a later buffer or skipping a long gap", () => {
   const gap = runInNewContext(script("player") + ";directGap");
   const ranges = {
@@ -66,7 +90,9 @@ test("room: manual HD never invents source pixels; auto climbs, falls, and recov
   };
   happy();
   assert.equal(q.profile.height, 1080);
-  q.stalled(t, t + 670);
+  assert(!q.stalled(t, t + 706));
+  assert.equal(q.profile.height, 1080);
+  assert(q.stalled(t, t + 1350));
   assert.equal(q.profile.height, 720);
   assert(q.choose(360));
   happy();
@@ -78,6 +104,107 @@ test("room: manual HD never invents source pixels; auto climbs, falls, and recov
   assert(!q.choose("720"));
   assert(!make({ videoWidth: 1280, videoHeight: 720 }, true).choose(1080));
   assert(!make({ videoWidth: 720, videoHeight: 1280 }, true).choose(720));
+});
+test("room: field delays do not trap auto; forced Full HD backs off on credit starvation and recovers", () => {
+  let t = 0;
+  const make = runInNewContext(script("quality") + ";createDirectQuality", {
+    performance: { now: () => t },
+  });
+  const q = make({ videoWidth: 1920, videoHeight: 1080 }, true);
+  const trace = [513, 304, 304, 308, 475, 563, 435, 706, 543, 307, 562, 435];
+  function send(queued = 0) {
+    for (let i = 0; i < 24; i++) {
+      q.sample({
+        sentAt: t + queued,
+        capturedAt: t,
+        now: t + queued + trace[i % trace.length],
+        size: 14000,
+      });
+      t += 450;
+    }
+  }
+  send();
+  assert.equal(q.profile.height, 1080);
+  assert(q.choose(1080));
+  send(400);
+  assert.equal(q.profile.height, 360);
+  send();
+  send();
+  assert.equal(q.profile.height, 1080);
+  assert(q.choose(720));
+  send();
+  assert.equal(q.profile.height, 720);
+});
+function monitored() {
+  let t = 0,
+    input = 0,
+    output = 0,
+    drops = 0;
+  const source = {
+    videoWidth: 1920,
+    videoHeight: 1080,
+    getVideoPlaybackQuality: () => ({ totalVideoFrames: input }),
+  };
+  const monitor = {
+    videoHeight: 1080,
+    currentTime: 0,
+    readyState: 4,
+    getVideoPlaybackQuality: () => ({
+      totalVideoFrames: output,
+      droppedVideoFrames: drops,
+    }),
+  };
+  const q = runInNewContext(script("quality") + ";createDirectQuality", {
+    performance: { now: () => t },
+  })(source, true, monitor);
+  assert(q.choose(1080));
+  q.observe(0);
+  function seconds(n, fps, read = 24, lost = 0) {
+    for (let i = 0; i < n; i++) {
+      t += 1000;
+      input += read;
+      output += fps;
+      drops += lost;
+      monitor.currentTime++;
+      q.observe(t);
+      for (let j = 0; j < 2; j++)
+        q.sample({ sentAt: t, capturedAt: t, now: t + 60, size: 24000 });
+    }
+    return q.profile.height;
+  }
+  return { q, source, monitor, seconds };
+}
+
+test("RC4: a starving encoder backs off despite fast ACKs and recovers only after stable playback", () => {
+  const { seconds, monitor } = monitored();
+  assert.equal(seconds(1, 4), 1080);
+  assert.equal(seconds(1, 3), 720);
+  assert.equal(seconds(8, 3), 720); // old buffered 1080 frames
+  monitor.videoHeight = 720;
+  assert.equal(seconds(11, 23), 720);
+  assert.equal(seconds(8, 23), 1080);
+});
+test("RC4: do not confuse low-rate content, pauses, seeks or one dip with overload", () => {
+  const { seconds, monitor, source, q } = monitored();
+  assert.equal(seconds(4, 10, 10), 1080);
+  assert.equal(seconds(1, 0), 1080);
+  assert.equal(seconds(1, 23), 1080);
+  for (const [v, k] of [
+    [source, "paused"],
+    [source, "seeking"],
+    [monitor, "paused"],
+    [monitor, "seeking"],
+  ]) {
+    v[k] = true;
+    assert.equal(seconds(4, 0), 1080);
+    v[k] = false;
+    assert.equal(seconds(1, 0), 1080);
+  }
+  assert.equal(seconds(2, 24, 24, 21), 720);
+  monitor.videoHeight = 720;
+  assert.equal(seconds(4, 6), 360);
+  assert(q.choose(720));
+  assert.equal(seconds(40, 23), 720);
 });
 test("delivery, not a few fast ACKs or a low volume, earns each quality step", () => {
   const { quality, send } = sender();
@@ -151,6 +278,14 @@ test("start, refill, catch up gently and drain even a very short last clip", () 
   assert.equal(next(0.1).target, 2.5);
   assert.equal(next(0.1, true).target, 0);
   assert.equal(createDirectBuffer()(0.5, true).target, 0);
+});
+test("room: preload before playback and refill without waiting at the end", () => {
+  const next = createDirectBuffer(true);
+  assert.equal(next(2, false).target, 5.8);
+  assert.equal(next(6, false).target, 0);
+  assert.equal(next(0.1, false).target, 7.8);
+  assert.equal(next(5.9, false).target, 7.8);
+  assert.equal(next(0.4, true).target, 0);
 });
 test("repeated starvation grows the reserve, stable playback resets it, END never waits", () => {
   let now = 0;
