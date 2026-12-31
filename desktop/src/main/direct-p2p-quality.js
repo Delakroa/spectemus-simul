@@ -28,6 +28,7 @@ function createDirectQuality(video, full = false, monitor) {
   let slow = 0,
     clean = 0,
     since = 0,
+    recorderFrom = 0,
     validFrom = 0;
   let drawStart,
     draws = 0,
@@ -44,6 +45,7 @@ function createDirectQuality(video, full = false, monitor) {
     steadyWindows = 0;
     captureReady = !requireHeadroom || !!manual;
     validFrom = performance.now();
+    recorderFrom = validFrom;
   }
   // The monitor is several seconds behind capture. Count actual drawing
   // opportunities, not decoded source frames or network acknowledgements.
@@ -117,6 +119,7 @@ function createDirectQuality(video, full = false, monitor) {
     // The local decoder plays the held frame plus silence up to one
     // buffer later. That gap is not evidence of encoder overload.
     if (held) {
+      recorderFrom = undefined;
       ignoreSlowFramesUntil = now + 10000;
       heldSince ??= now;
       // stalled() ignores paused sources, including our own queue brake.
@@ -134,6 +137,9 @@ function createDirectQuality(video, full = false, monitor) {
       }
     } else {
       heldSince = undefined;
+      // play() clears paused before the playing event resets the clock.
+      // Charge only active recording time, without invalidating old ACKs.
+      recorderFrom ??= now;
       // When the encoder itself falls behind there may be no packets
       // waiting for ACKs. Act before the missing frames reach the monitor.
       // The old held frames can mask monitor FPS for 10 s, not the live
@@ -144,7 +150,7 @@ function createDirectQuality(video, full = false, monitor) {
         full &&
         level === 3 &&
         lastSlice !== undefined &&
-        now - Math.max(lastSlice, validFrom) >= 1350 &&
+        now - Math.max(lastSlice, recorderFrom) >= 1350 &&
         !video.paused &&
         !video.seeking &&
         !video.ended &&
@@ -233,6 +239,9 @@ function createDirectQuality(video, full = false, monitor) {
     }
     return false;
   }
+  function autoReserve() {
+    return !manual && monitor?.buffered && !monitor.ended && hasReserve(3);
+  }
   // A backlog of Full HD slices can outlive the first downshift. Give HD
   // one playout window to take effect, only while this player has a real,
   // contiguous cushion. A hard stall or encoder overload still wins.
@@ -264,15 +273,7 @@ function createDirectQuality(video, full = false, monitor) {
     // Let Auto ride out a blocked send window while acknowledged video
     // still plays. Recheck on each tick; never extend the hard deadline.
     const hard = now - progress >= 2200;
-    if (
-      full &&
-      !manual &&
-      !hard &&
-      monitor?.buffered &&
-      !monitor.ended &&
-      hasReserve(3)
-    )
-      return false;
+    if (full && !hard && autoReserve()) return false;
     if (full && !lowerForNetwork(now, hard)) return false;
     if (!full) level = 0;
     reset();
@@ -335,9 +336,13 @@ function createDirectQuality(video, full = false, monitor) {
         // With independent in-flight parts, RTT is not the time to pump
         // the next slice. Measure actual pressure: credit starvation or
         // a growing backlog sustained over several recorder intervals.
-        const late = sentAt - capturedAt > 250;
+        const queued = sentAt - capturedAt;
+        const late = queued > 250;
         slow = late ? slow + 1 : 0;
-        if (slow >= 3) {
+        // These receipts describe past queueing, not a live stall. Keep
+        // Full HD in Auto while playable video covers a short backlog.
+        // Retain the slow count and react as soon as the cushion drains.
+        if (slow >= 3 && (level !== 3 || queued >= 1350 || !autoReserve())) {
           if (lowerForNetwork(now)) reset();
           else clean = since = 0;
           return;

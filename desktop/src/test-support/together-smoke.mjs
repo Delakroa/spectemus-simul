@@ -324,27 +324,31 @@ async function smoke() {
         !sustain &&
         !process.argv.includes("--recheck"),
     );
+  // Full HD switches profiles before the measured interval. Extend its
+  // regular fixture by the extra intervals, keeping the same time for
+  // those switches and the final EOF checks in both runs.
+  const samples = soak ? 149 : 27;
+  const intervalMs = 4000;
+  const sustainedDuration = fullHD
+    ? (field ? 210 : 146) + ((samples - 27) * intervalMs) / 1000
+    : soak
+      ? 612
+      : 126;
   const fixtures =
     file &&
     createClipFixtures(
       dir,
-      soak
-        ? 612
-        : sustain
-          ? fullHD
-            ? field
-              ? 210
-              : 146
-            : 126
-          : fullHD
-            ? field
-              ? pressure
-                ? 126
-                : 100
-              : 60
-            : drift
-              ? 36
-              : 18,
+      sustain
+        ? sustainedDuration
+        : fullHD
+          ? field
+            ? pressure
+              ? 126
+              : 100
+            : 60
+          : drift
+            ? 36
+            : 18,
       false,
       format,
       fullHD,
@@ -1208,9 +1212,8 @@ async function smoke() {
         maxMs = 0,
         hd = 0;
       const start = previous;
-      const samples = soak ? 149 : 27;
       for (let n = 0; n < samples; n++) {
-        await wait(4000);
+        await wait(intervalMs);
         const current = await samplePlayers();
         const fps = cadence(previous, current);
         const { height, seconds, audio } = current.viewer;

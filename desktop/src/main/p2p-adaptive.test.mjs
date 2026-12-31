@@ -498,6 +498,83 @@ test("RC4: Auto rechecks contiguous reserve on every blocked frame", () => {
   assert.equal(q.stalled(0, 1390, true), true);
   assert.equal(q.profile.height, 720);
 });
+test("RC4: Auto keeps Full HD through late receipts while the acknowledged range plays", () => {
+  for (const [reserve, wait] of [
+    [4.083, 357],
+    [4.682, 280],
+  ]) {
+    const { q, monitor } = monitored();
+    assert(q.choose(0));
+    monitor.buffered = { length: 1, start: () => 0, end: () => reserve };
+    let t = 0;
+    for (const queued of [810, 580, wait, 270, 0]) {
+      q.sample({
+        capturedAt: t,
+        sentAt: t + queued,
+        now: t + 2000,
+        size: 90000,
+      });
+      assert.equal(q.profile.height, 1080);
+      t += 450;
+    }
+  }
+});
+test("RC4: Windows gradual ACK recovery keeps Auto in Full HD with over four seconds of video", () => {
+  const { q, monitor } = monitored();
+  assert(q.choose(0));
+  // Recorded queue delays. Use the smallest observed reserve throughout;
+  // the receipt timestamps here are synthetic, not a reconstruction of RTT.
+  monitor.buffered = {
+    length: 1,
+    start: () => 0,
+    end: () => monitor.currentTime + 4.31,
+  };
+  for (const [i, queued] of [253, 453, 641, 836, 701].entries()) {
+    const capturedAt = i * 450;
+    monitor.currentTime = capturedAt / 1000;
+    q.sample({
+      capturedAt,
+      sentAt: capturedAt + queued,
+      now: capturedAt + 1850,
+      size: 125000,
+    });
+    assert.equal(q.profile.height, 1080);
+  }
+});
+test("RC4: queued slices still count when reserve runs low, the queue is severe or the choice is manual", () => {
+  for (const mode of ["low", "gap", "severe", "manual"]) {
+    const { q, monitor } = monitored();
+    if (mode !== "manual") assert(q.choose(0));
+    monitor.buffered = {
+      length: 2,
+      start: (i) => (i ? 6 : 0),
+      end: (i) => (i ? 12 : mode === "gap" ? 1 : 4),
+    };
+    for (let i = 0; i < 3; i++) {
+      const t = i * 450;
+      if (mode === "low" && i === 2) monitor.currentTime = 1.01;
+      const wait = mode === "severe" ? 450 * (i + 1) : 350;
+      q.sample({ capturedAt: t, sentAt: t + wait, now: t + 1800, size: 90000 });
+    }
+    assert.equal(q.profile.height, 720, mode);
+  }
+});
+test("RC4: release of the queue brake is not a recorder stall before playing fires", () => {
+  const { q, source, monitor } = monitored();
+  assert(q.choose(0));
+  monitor.buffered = { length: 1, start: () => 0, end: () => 3.687 };
+  q.produced(95000, 50);
+  source.paused = true;
+  q.observe(100, true, 500);
+  q.observe(1900, true, 500);
+  source.paused = false;
+  q.observe(2100, false);
+  assert.equal(q.profile.height, 1080);
+  q.observe(3449, false);
+  assert.equal(q.profile.height, 1080);
+  q.observe(3450, false);
+  assert.equal(q.profile.height, 720);
+});
 test("RC4: a slow draw loop backs off before the monitor drains old smooth frames", () => {
   const { q, source } = monitored();
   let now = 0;
