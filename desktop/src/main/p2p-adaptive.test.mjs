@@ -430,6 +430,70 @@ test("RC4: sustained slow capture at 720p cannot keep pushing Auto back to 1080p
   assert(q.choose(1080));
   assert.deepEqual(run(20, 800), [1080]);
 });
+test("RC4: Auto needs sustained capture headroom to retry a failed Full HD profile", () => {
+  let t = 0,
+    ack = 0;
+  const source = { videoWidth: 1920, videoHeight: 1080, readyState: 4 };
+  const q = runInNewContext(script("quality") + ";createDirectQuality", {
+    performance: { now: () => t },
+  })(source, true);
+  const run = (fps, seconds) => {
+    const seen = new Set();
+    const end = t + seconds * 1000;
+    for (; t < end; t += 1000 / fps) {
+      q.capture(t, false);
+      if (t >= ack) {
+        q.sample({ capturedAt: t, sentAt: t, now: t + 60, size: 80000 });
+        ack += 450;
+      }
+      seen.add(q.profile.height);
+    }
+    return [...seen];
+  };
+  assert.deepEqual(run(24, 12), [720, 1080]);
+  assert.deepEqual(run(22, 7), [1080, 720]);
+  assert.deepEqual(run(23.2, 45), [720]);
+  assert.deepEqual(run(24, 6), [720]);
+  assert.deepEqual(run(23, 8), [720]);
+  assert.deepEqual(run(24, 13), [720]);
+  source.readyState = 1;
+  assert.deepEqual(run(24, 7), [720]);
+  source.readyState = 4;
+  assert.deepEqual(run(24, 10), [720]);
+  assert.deepEqual(run(24, 12), [720, 1080]);
+  assert.deepEqual(run(22, 7), [1080, 720]);
+  assert(q.choose(1080));
+  assert.deepEqual(run(22, 12), [1080]);
+});
+test("RC4: a second Auto overload spaces out Full HD probes but still recovers HD", () => {
+  let t = 0,
+    ack = 0;
+  const q = runInNewContext(script("quality") + ";createDirectQuality", {
+    performance: { now: () => t },
+  })({ videoWidth: 1920, videoHeight: 1080, readyState: 4 }, true);
+  const changes = [];
+  let prior = 720;
+  function until(end) {
+    for (; t < end; t += 1000 / (q.profile.height === 1080 ? 12 : 24)) {
+      q.capture(t, false);
+      if (t >= ack) {
+        q.sample({ capturedAt: t, sentAt: t, now: t + 60, size: 80000 });
+        ack += 450;
+      }
+      if (q.profile.height !== prior) changes.push(q.profile.height);
+      prior = q.profile.height;
+    }
+  }
+  until(50000);
+  assert.deepEqual(changes, [1080, 720, 1080, 720]);
+  assert(q.stalled(t, t + 2300, true));
+  t += 2300;
+  ack = t;
+  until(110000);
+  assert.deepEqual(changes.slice(4), [360, 720]);
+  until(160000);
+  assert.deepEqual(changes.slice(6), [1080, 720]);
+});
 test("RC4: a late recorder can exhaust the reserve before the next ACK", () => {
   const { q, source, monitor } = monitored();
   let reserve = 5.2;

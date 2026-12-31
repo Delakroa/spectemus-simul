@@ -9,6 +9,8 @@ function createDirectQuality(video, full = false, monitor) {
   if (full) profiles.push({ width: 1920, height: 1080, fps: 24 });
   let manual;
   let hdUntil = 0;
+  let lastAutoFailure = -Infinity,
+    autoRetryAt = 0;
   const ceiling = profiles.findLastIndex(
     (p) => video.videoWidth >= p.width && video.videoHeight >= p.height,
   );
@@ -29,7 +31,9 @@ function createDirectQuality(video, full = false, monitor) {
     validFrom = 0;
   let drawStart,
     draws = 0,
-    captureReady = true;
+    captureReady = true,
+    requireHeadroom = false,
+    steadyWindows = 0;
   function reset() {
     slow = clean = 0;
     baseline = undefined;
@@ -37,7 +41,8 @@ function createDirectQuality(video, full = false, monitor) {
     healthy = !measured;
     since = 0;
     drawStart = undefined;
-    captureReady = true;
+    steadyWindows = 0;
+    captureReady = !requireHeadroom || !!manual;
     validFrom = performance.now();
   }
   // The monitor is several seconds behind capture. Count actual drawing
@@ -55,6 +60,8 @@ function createDirectQuality(video, full = false, monitor) {
       video.readyState < 2
     ) {
       drawStart = undefined;
+      steadyWindows = 0;
+      if (level === 2) captureReady = false;
       return;
     }
     if (drawStart === undefined) {
@@ -70,15 +77,35 @@ function createDirectQuality(video, full = false, monitor) {
     // when even the lower profile misses its drawing budget. Round the
     // fractional wall clock so an exact 20 or 22.5 fps stays on its side.
     const fps = Math.round((draws * 1000000) / elapsed) / 1000;
-    captureReady = fps >= (manual ? 21 : 23);
+    // After an overloaded Full HD capture, 23 draws/s at HD repeatedly
+    // pushed a busy host back over budget. Require three consecutive
+    // near-24 Hz windows at HD before starting another Auto upgrade.
+    if (level === 2 && requireHeadroom && !manual) {
+      steadyWindows = fps >= 23.5 ? steadyWindows + 1 : 0;
+      captureReady = steadyWindows >= 3;
+    } else captureReady = fps >= (manual ? 21 : 23);
     if (level === 3 && fps < (manual ? 20 : 22.5)) {
-      level--;
-      retryAt = now + 20000;
-      reset();
+      backOffEncoder(now);
     } else {
       drawStart = now;
       draws = 0;
     }
+  }
+  function backOffEncoder(now) {
+    if (level === 3) {
+      requireHeadroom = true;
+      hdUntil = now + 5800;
+      // Some hosts can sustain 24 Hz at HD but never at Full HD. Do
+      // not probe every 26 s in a long movie; leave manual selection
+      // and the recovery from 360p to HD independent of this cooldown.
+      if (!manual) {
+        if (now - lastAutoFailure < 60000) autoRetryAt = now + 90000;
+        lastAutoFailure = now;
+      }
+    }
+    level--;
+    retryAt = now + 20000;
+    reset();
   }
   // A starved encoder produces *less* network pressure. The host monitor
   // decodes the very same acknowledged WebM as the guest, a buffer behind.
@@ -128,9 +155,7 @@ function createDirectQuality(video, full = false, monitor) {
         monitor.videoHeight === 1080 &&
         !hasReserve(4.5)
       ) {
-        level--;
-        retryAt = now + 20000;
-        reset();
+        backOffEncoder(now);
       }
     }
     if (!measured || now < nextProbe) return;
@@ -190,9 +215,7 @@ function createDirectQuality(video, full = false, monitor) {
       return;
     }
     if (++poor < 2) return;
-    level--;
-    retryAt = now + 20000;
-    reset();
+    backOffEncoder(now);
   }
   function hasReserve(seconds) {
     if (monitor.paused || monitor.seeking || monitor.readyState < 3)
@@ -307,8 +330,10 @@ function createDirectQuality(video, full = false, monitor) {
         // Earn an upgrade on playable media, not just prompt receipts.
         if (
           late ||
+          video.readyState < 2 ||
+          video.ended ||
           !healthy ||
-          (level === 2 && !captureReady) ||
+          (level === 2 && (!captureReady || (!manual && now < autoRetryAt))) ||
           now < retryAt ||
           level >= (manual ?? max) ||
           (monitor?.buffered && !hasReserve(level === 2 ? 3 : 1.5))
