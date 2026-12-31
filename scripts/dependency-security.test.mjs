@@ -51,15 +51,33 @@ async function temporary(t) {
 
 test("actual tooling resolves the reviewed security versions", () => {
   assert.equal(builderUtil("cross-spawn/package.json").version, "7.1.1");
-  assert.equal(app("minimatch/package.json").version, "11.0.10");
-  assert.equal(app("tar/package.json").version, "8.0.2");
-  assert.equal(gyp("tar/package.json").version, "8.0.2");
+  assert.equal(app("minimatch/package.json").version, "11.0.30");
+  assert.equal(app("js-yaml/package.json").version, "4.3.3");
+  assert.equal(app("tar/package.json").version, "8.2.3");
+  assert.equal(gyp("tar/package.json").version, "8.2.3");
   assert.equal(gyp("undici/package.json").version, "6.29.2");
   assert.equal(electronGet("undici/package.json").version, "7.30.5");
-  assert.equal(asarRequire("glob/package.json").version, "14.0.6");
-  assert.equal(asarRequire("minimatch/package.json").version, "11.0.10");
+  assert.equal(asarRequire("glob/package.json").version, "15.0.19");
+  assert.equal(asarRequire("minimatch/package.json").version, "11.0.30");
+  const matcher = createRequire(asarRequire.resolve("minimatch"));
+  assert.equal(matcher("brace-expansion/package.json").version, "5.1.6");
   const root = createRequire(new URL("../package.json", import.meta.url));
-  assert.equal(root("ws/package.json").version, "8.23.1");
+  assert.equal(root("ws/package.json").version, "8.23.4");
+});
+
+test("builder expands bundled assets and excludes tests with its installed YAML and glob", async (t) => {
+  const root = await temporary(t);
+  const { files, ignore } = app("js-yaml").load(
+    'files: ["src/**/*.{js,mjs}"]\nignore: ["**/*.test.mjs"]',
+  );
+  await mkdir(join(root, "src"));
+  for (const name of ["entry.mjs", "entry.test.mjs", "player.js", "notes.txt"])
+    await writeFile(join(root, "src", name), "fixture");
+  const assets = await asarRequire("glob").glob(files, { cwd: root, ignore });
+  assert.deepEqual(assets.map((p) => p.replaceAll("\\", "/")).sort(), [
+    "src/entry.mjs",
+    "src/player.js",
+  ]);
 });
 
 test("builder and Electron downloads retain their patched semver major", () => {
