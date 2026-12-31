@@ -16,21 +16,25 @@ const ranges = (end) => ({ length: 1, end: () => end });
 
 test("buffering, gaps in frame feedback and partial appends cannot imply viewing", () => {
   const player = watch();
+  assert.equal(player.lastFrameTime, -1);
   assert.equal(player.appended(0, { length: 0 }), 0);
   assert.equal(player.appended(1, ranges(0.5)), 0);
   assert.equal(player.appended(2, ranges(0.5)), 0);
   assert.equal(player.appended(3, ranges(1)), 0);
   player.frame(Infinity);
   player.frame(0.499);
+  assert.equal(player.lastFrameTime, 0.499);
   assert.equal(player.appended(4, ranges(1.5)), 0);
   player.frame(0.5);
   assert.equal(player.appended(5, ranges(2)), 2);
   player.frame(1.75);
   player.frame(NaN);
   player.frame(0.2);
+  assert.equal(player.lastFrameTime, 1.75);
   assert.equal(player.appended(6, ranges(2.5)), 5);
   assert.equal(player.appended(7, ranges(3)), 5);
   assert.equal(watch().appended(0, ranges(1)), 0);
+  assert.equal(watch().lastFrameTime, -1);
 });
 
 test("the first presented frame permits gap recovery, not a whole-part receipt", () => {

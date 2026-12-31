@@ -143,7 +143,7 @@ test("RC4: draining an early sealed gap preserves the reserve for the next range
   };
   for (const [mode, goal] of [
     ["initial", 7.4],
-    ["resume", 3.5],
+    ["resume", 5.4],
     ["refill", 7.8],
   ]) {
     const policy = createDirectBuffer(true, mode === "resume");
@@ -1641,11 +1641,12 @@ test("room: preload before playback and refill without waiting at the end", () =
 });
 test("RC4 restarts a movie sooner and rebuilds, but never shortens a starvation refill", () => {
   const resumed = createDirectBuffer(true, true);
-  assert.equal(resumed(0.8).target, 3.5);
-  assert.equal(resumed(2.4).target, 3.5);
-  assert.equal(resumed(3.5).target, 0);
-  assert.equal(resumed(3.5).rate, 0.98);
-  assert.equal(resumed(5).rate, 1);
+  assert.equal(resumed(0.8).target, 5.4);
+  assert.equal(resumed(2.4).target, 5.4);
+  assert.equal(resumed(3.5).target, 5.4);
+  assert.equal(resumed(5.4).target, 0);
+  assert.equal(resumed(5.4).rate, 0.98);
+  assert.equal(resumed(6.2).rate, 1);
   assert.equal(resumed(0.1).target, 7.8);
   assert.equal(resumed(2.8).target, 7.8);
   assert.equal(resumed(0.5, true).target, 0);
@@ -1653,13 +1654,66 @@ test("RC4 restarts a movie sooner and rebuilds, but never shortens a starvation 
 });
 test("RC4: resume leaves one recorder slice above the quality guard, but drains a short tail", () => {
   const resume = createDirectBuffer(true, true);
-  assert.equal(resume(3.49).target, 3.5);
-  assert.equal(resume(3.5).target, 0);
-  assert.equal(resume(3.5 - 0.45).target, 0);
+  assert.equal(resume(5.39).target, 5.4);
+  assert.equal(resume(5.4).target, 0);
+  assert.equal(resume(5.4 - 0.45).target, 0);
   const tail = createDirectBuffer(true, true);
-  assert.equal(tail(3.15).target, 3.5);
+  assert.equal(tail(3.15).target, 5.4);
   assert.deepEqual({ ...tail(3.15, true) }, { target: 0, rate: 1 });
 });
+test("RC4: a restored movie absorbs a 3.5 s source hold plus one late slice", () => {
+  for (const phase of [0, 150, 300]) {
+    let now = 0,
+      position = 0;
+    const policy = runInNewContext(
+      script("player") + ";createDirectBuffer(true, true)",
+      {
+        performance: { now: () => now },
+      },
+    );
+    // Twelve 450 ms slices at the short restart. Playback continues
+    // during the hold; afterwards data arrives at normal speed again.
+    for (; now < 47000; now += 50) {
+      const missed = Math.min(3950, Math.max(0, now - 35000 - phase));
+      const tail = 5.4 + Math.floor((now - missed) / 450) * 0.45;
+      const step = policy(
+        tail - position,
+        false,
+        undefined,
+        undefined,
+        position,
+      );
+      assert.equal(step.target, 0, "starved at " + now);
+      assert(step.rate >= 0.98);
+      assert(tail - position > 1, "too little headroom for the decoder");
+      position += step.rate * 0.05;
+    }
+    assert.equal(
+      policy(0.1, false, undefined, undefined, position).target,
+      7.8,
+    );
+  }
+});
+
+test("RC4: a lagging monitor still catches a guest draining excess reserve", () => {
+  const [next, rate] = runInNewContext(
+    script("player") + ";[createDirectBuffer(true),directPlayoutRate]",
+    { performance },
+  );
+  const normal = next(8.2);
+  const drain = next(8.7);
+  assert.equal(rate(drain), 1.015);
+  // Either peer can enter and leave catch-up alone. A correction must
+  // close a sustained drift even before the other buffer changes state.
+  assert(rate(normal, 1.025) > rate(drain));
+  assert(rate(drain, 0.975) < rate(normal));
+  assert(rate(drain, 1.025) > rate(drain));
+  assert(rate(drain, 0.975) < rate(drain));
+  assert.equal(rate(drain, 1.08), 1.08);
+  assert.equal(rate(drain, 1.025, true), 1);
+  assert.equal(rate(next(7.2), 1.025), 1.025);
+});
+
 test("RC4 rebuilds a depleted movie reserve without reacting to jitter or overriding EOF", () => {
   let now = 0;
   const [next, rate] = runInNewContext(
@@ -1855,7 +1909,7 @@ test("never count a future range across a gap as playable reserve", () => {
   assert.equal(directReserve({ length: 0 }, 0), 0);
 });
 
-function waitingPlayer(bufferedMovie = false) {
+function waitingPlayer(bufferedMovie = false, presented = () => -1) {
   let time = 0,
     timer,
     active = true;
@@ -1884,6 +1938,7 @@ function waitingPlayer(bufferedMovie = false) {
     controller.signal,
     () => active,
     () => bufferedMovie,
+    presented,
   );
   return {
     video,
@@ -1902,6 +1957,68 @@ function waitingPlayer(bufferedMovie = false) {
     },
   };
 }
+
+test("RC4: a moving clock with a frozen picture re-primes once per crossed movie gap", () => {
+  for (const next of [0.877, 1.116]) {
+    let frame = 0.483;
+    const p = waitingPlayer(true, () => frame);
+    const v = p.video;
+    v.readyState = 4;
+    v.buffered = {
+      length: 3,
+      start: (i) => [0, next, 6.4][i],
+      end: (i) => [0.551, 6, 9][i],
+    };
+    const advance = (t) => {
+      v.currentTime = t;
+      v.dispatchEvent(new Event("timeupdate"));
+      return v.currentTime;
+    };
+    assert.equal(advance(next - 0.02), next - 0.02);
+    assert.equal(advance(next + 0.15), next + 0.15 + 0.001);
+    assert.equal(advance(next + 0.25), next + 0.25);
+    assert.equal(advance(6.6), 6.6, "no frame in preceding range");
+    frame = 5.94;
+    assert.equal(advance(6.7), 6.7 + 0.001);
+    p.leave();
+  }
+});
+
+test("RC4: no moving-clock seek without positive evidence of a stranded picture", () => {
+  for (const mode of [
+    "fresh",
+    "no-frame",
+    "early",
+    "long",
+    "island",
+    "continuous",
+    "paused",
+    "seeking",
+    "ended",
+    "waiting",
+    "inactive",
+    "demo",
+    "abort",
+  ]) {
+    const frame = mode === "fresh" ? 1.05 : mode === "no-frame" ? -1 : 0.48;
+    const p = waitingPlayer(mode !== "demo", () => frame);
+    const v = p.video;
+    v.readyState = mode === "waiting" ? 2 : 4;
+    v.buffered = {
+      length: mode === "continuous" ? 1 : 2,
+      start: (i) => [0, mode === "long" ? 1.4 : 0.88][i],
+      end: (i) => [0.55, mode === "island" ? 1.3 : 8][i],
+    };
+    const pos = (v.currentTime =
+      mode === "early" ? 0.89 : mode === "long" ? 1.65 : 1.2);
+    if (mode === "inactive") p.finish();
+    if (mode === "abort") p.leave();
+    if (["paused", "seeking", "ended"].includes(mode)) v[mode] = true;
+    v.dispatchEvent(new Event("timeupdate"));
+    assert.equal(v.currentTime, pos, mode);
+    p.leave();
+  }
+});
 
 test("RC4: a decoder stranded just before a sealed gap can release a full append queue", async () => {
   for (const [movie, tail, after, end, resume] of [
@@ -2195,6 +2312,10 @@ test("early unmute respects buffering, late play failures cannot replace a new s
   t.mock.timers.tick(200);
   assert.equal(pending.length, 1);
   buffered = 3.5;
+  video.dispatchEvent(new Event("resize"));
+  t.mock.timers.tick(200);
+  assert.equal(pending.length, 1);
+  buffered = 5.4;
   video.dispatchEvent(new Event("resize"));
   t.mock.timers.tick(200);
   assert.equal(pending.length, 2);
