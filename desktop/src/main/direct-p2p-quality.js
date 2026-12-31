@@ -78,6 +78,7 @@ function localVideoCounter() {
 function createDirectQuality(video, full = false, monitor, resuming = false) {
   const warmupUntil = resuming ? performance.now() + 4500 : -Infinity;
   let warmupDrop = false;
+  let awaitingFirstReceipt = full && !resuming;
   const profiles = [
     { width: 320, height: 180, fps: 9 },
     { width: 640, height: 360, fps: 15 },
@@ -501,6 +502,18 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     // Manual Full HD also needs recent motion and extra reserve.
     // Recheck on each tick; never extend the hard deadline.
     const hard = now - progress >= 2200;
+    // At cold start the monitor cannot yet have a playable reserve.
+    // Wait for the first slice only, bounded by its original capture time.
+    // Never re-arm on pause, seek or profile change.
+    if (
+      awaitingFirstReceipt &&
+      !manual &&
+      level === 2 &&
+      monitor?.currentTime === 0 &&
+      monitor.buffered?.length === 0 &&
+      now - capturedAt < 2200
+    )
+      return false;
     if (full && !hard && (autoReserve() || manualReserve(now))) return false;
     if (full && !lowerForNetwork(now, hard)) return false;
     if (!full) level = 0;
@@ -552,6 +565,7 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
       }
     },
     sample({ sentAt, capturedAt, now, size }) {
+      awaitingFirstReceipt = false;
       const latency = now - capturedAt;
       const delivery = now - sentAt;
       if (

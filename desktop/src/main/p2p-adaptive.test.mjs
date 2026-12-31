@@ -95,11 +95,15 @@ test("RC4: a 25 ms draw fits a 24 Hz budget; overruns yield and never replay mis
 });
 test("RC4: initial playout budgets the return trip once, without a seek", () => {
   const delay = runInNewContext(script("player") + ";directStartDelay");
-  assert.equal(delay(), 200);
+  assert.equal(delay(), 350);
+  assert.equal(delay(undefined, true), 200);
   for (const ms of [0, 10, 304, 308, 475, 563, 706]) {
     const skew = ms / 2 + delay(ms) - delay();
-    assert(skew >= 0 && skew <= 153);
+    assert(skew >= 0 && skew <= 3);
+    const resumedSkew = ms / 2 + delay(ms, true) - delay(undefined, true);
+    assert(resumedSkew >= 0 && resumedSkew <= 153);
   }
+  assert.equal(450 + delay(900) - delay(), 100);
   assert.equal(delay(5000), 0);
   assert.equal(delay(NaN), delay());
 });
@@ -786,6 +790,43 @@ test("RC4: early backoff still applies without playable reserve or outside Auto"
     assert.equal(q.stalled(0, 1349, true), false, mode);
     assert.equal(q.stalled(0, 1350, true), true, mode);
     assert.equal(q.profile.height, 720, mode);
+  }
+});
+test("RC4: only the cold HD start gets one bounded wait for the first receipt", () => {
+  for (const mode of [
+    "cold",
+    "resuming",
+    "manual",
+    "buffered",
+    "advanced",
+    "acked",
+    "no-monitor",
+  ]) {
+    let t = 0;
+    const monitor = {
+      currentTime: mode === "advanced" ? 1 : 0,
+      paused: true,
+      buffered: { length: mode === "buffered" ? 1 : 0 },
+    };
+    const q = runInNewContext(script("quality") + ";createDirectQuality", {
+      performance: { now: () => t },
+    })(
+      { videoWidth: 1920, videoHeight: 1080 },
+      true,
+      mode === "no-monitor" ? undefined : monitor,
+      mode === "resuming",
+    );
+    q.choose(mode === "manual" ? 720 : 0);
+    if (mode === "acked") {
+      q.sample({ capturedAt: 0, sentAt: 3, now: 1776, size: 59351 });
+      t = 1776;
+      q.reset();
+    }
+    assert.equal(q.stalled(t, t + 1722, true), mode !== "cold", mode);
+    if (mode !== "cold") continue;
+    assert.equal(q.stalled(t, t + 2199, true), false);
+    assert.equal(q.stalled(t, t + 2200, true), true);
+    assert.equal(q.profile.height, 360);
   }
 });
 test("RC4: Auto rechecks contiguous reserve on every blocked frame", () => {
@@ -1508,6 +1549,44 @@ test("RC4 rebuilds a depleted movie reserve without reacting to jitter or overri
   assert.equal(next(0.1).target, 7.8);
   assert.equal(next(1.9, true).rate, 1);
 });
+test("RC4: rebuild a persistently thin reserve before the next backlog, not on jitter", () => {
+  let now = 0;
+  const next = runInNewContext(script("player") + ";createDirectBuffer(true)", {
+    performance: { now: () => now },
+  });
+  assert.equal(next(6).rate, 1);
+  assert.equal(next(4.4).rate, 1);
+  now += 1900;
+  assert.equal(next(4.5).rate, 1);
+  now += 1000;
+  assert.equal(next(3.55).rate, 1);
+  now += 1999;
+  assert.equal(next(4.1).rate, 1);
+  now += 1;
+  assert.equal(next(4.2).rate, 0.98);
+  assert.equal(next(4.8).rate, 0.98);
+  assert.equal(next(5).rate, 1);
+  assert.equal(next(3.8).rate, 1);
+  assert.equal(next(0.1).target, 7.8);
+  assert.equal(next(4, true).rate, 1);
+});
+test("RC4: a 450 ms slice crossing the HD threshold cannot reset a thin reserve", () => {
+  let now = 0;
+  const next = runInNewContext(script("player") + ";createDirectBuffer(true)", {
+    performance: { now: () => now },
+  });
+  next(6);
+  for (now = 0; now <= 4000; now += 250) {
+    const ahead = 3.25 - (now % 450) / 1000;
+    assert.equal(next(ahead).rate, now < 2000 ? 1 : 0.98);
+  }
+  assert.equal(next(5).rate, 1);
+  next(3.2);
+  now += 2001;
+  assert.equal(next(3.2).rate, 1);
+  now += 2000;
+  assert.equal(next(3.2).rate, 0.98);
+});
 test("repeated starvation grows the reserve, stable playback resets it, END never waits", () => {
   let now = 0;
   const next = runInNewContext(script("player") + ";createDirectBuffer()", {
@@ -1827,7 +1906,7 @@ test("early unmute respects buffering, late play failures cannot replace a new s
   player.authorize("c");
   await onPart("c", 0, Uint8Array.of(1), false);
   video.dispatchEvent(new Event("resize"));
-  t.mock.timers.tick(199);
+  t.mock.timers.tick(349);
   assert.equal(pending.length, 0);
   t.mock.timers.tick(1);
   assert.equal(pending.length, 1);
@@ -1846,7 +1925,7 @@ test("early unmute respects buffering, late play failures cannot replace a new s
   assert.equal(video.playbackRate, 0.98);
   player.authorize("next");
   await onPart("next", 0, Uint8Array.of(1), false);
-  t.mock.timers.tick(200);
+  t.mock.timers.tick(350);
   assert.equal(pending.length, 2);
   assert.match(controls.movieState.textContent, /5\.8/);
 });

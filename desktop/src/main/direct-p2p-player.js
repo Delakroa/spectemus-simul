@@ -109,6 +109,7 @@ function createDirectBuffer(movie = false, resumed = false) {
   let catchUp = false,
     draining = false;
   let lowSince,
+    lastLow,
     rebuilding = false;
   let refillAt = -Infinity,
     reserve = movie ? 5.8 : 2;
@@ -117,6 +118,7 @@ function createDirectBuffer(movie = false, resumed = false) {
     // Prime the continuation before showing a short prefix. Don't count
     // it in 'ahead' or wait past the 8.5 s backpressure boundary.
     if (!end && gap === "drain") {
+      lowSince = lastLow = undefined;
       if (
         !draining &&
         movie &&
@@ -156,13 +158,17 @@ function createDirectBuffer(movie = false, resumed = false) {
     // Pausing the recorder spends some of the initial reserve permanently
     // at 1x. Rebuild only after sustained pressure, never on a single dip.
     if (!movie || target || end || ahead >= 5) {
-      lowSince = undefined;
+      lowSince = lastLow = undefined;
       rebuilding = false;
     } else if (!rebuilding) {
-      if (ahead >= 3) lowSince = undefined;
+      // Rebuild before a second backlog costs us HD. A 450 ms fragment
+      // can straddle 3 s repeatedly; use one clock across that boundary.
+      // A long gap between observations is not proof of sustained pressure.
+      if (ahead >= 4.5) lowSince = lastLow = undefined;
       else {
         const now = performance.now();
-        lowSince ??= now;
+        if (lastLow === undefined || now - lastLow > 2000) lowSince = now;
+        lastLow = now;
         rebuilding = now - lowSince >= 2000;
       }
     }
@@ -179,9 +185,11 @@ function directPlayoutRate(policy, sync, end) {
 
 // The guest fills the initial reserve first. Acknowledge immediately; give
 // the same fragment time to reach the host monitor before starting playback.
-function directStartDelay(ackMs) {
+function directStartDelay(ackMs, resumed = false) {
   const returnMs = Number.isFinite(ackMs) && ackMs > 0 ? ackMs / 2 : 0;
-  return Math.max(0, 200 - returnMs);
+  // Allow for the measured 700–900 ms round trip on the first playout.
+  // Recovery retains the short budget; never delay the receipt itself.
+  return Math.max(0, (resumed ? 200 : 350) - returnMs);
 }
 
 // MSE time is continuous even while the host pauses or seeks its file.
@@ -468,7 +476,10 @@ function createDirectPlayer(api, el) {
         (!gap || gap === "drain")
       ) {
         r.started = true;
-        const delay = directStartDelay(api.isMonitor ? r.ackMs : undefined);
+        const delay = directStartDelay(
+          api.isMonitor ? r.ackMs : undefined,
+          r.resumed,
+        );
         if (delay) {
           r.startTimer = setTimeout(() => {
             r.startTimer = undefined;
