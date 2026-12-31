@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createVideoGate, createVideoBudget } from "./p2p-video-gate.mjs";
+import { ROOM_MEDIA_VERSION } from "./p2p-video-packet.mjs";
 import { createViewingLease, createRoomLease } from "./p2p-viewing-lease.mjs";
 import { createP2pHostRoom } from "./p2p-host-room.mjs";
 import { parseP2pInvitation, p2pDiscovery } from "./p2p-invite.mjs";
@@ -51,7 +52,11 @@ function controller({
     const session = {
       recover,
       role: config.role,
-      budget: createVideoBudget(undefined, together, together ? 5 : 3),
+      budget: createVideoBudget(
+        undefined,
+        together,
+        together ? ROOM_MEDIA_VERSION : 3,
+      ),
       attempts: 0,
     };
     const waitForInvite = together && config.role === "host";
@@ -82,6 +87,7 @@ function controller({
         current === run
       );
     }
+    run.interrupt = () => onClose("LINK_LOST");
     current = run;
     connection = {
       phase: resuming ? "RECOVERING" : "SEARCHING",
@@ -194,7 +200,11 @@ function controller({
         run.media?.close();
         run.wire?.close();
         if (current !== waiting) return;
-        const delay = Math.min(8000, 750 * 2 ** session.attempts++);
+        const attempt = session.attempts++;
+        const delay =
+          together && session.playing && attempt === 0
+            ? 250
+            : Math.min(8000, 750 * 2 ** attempt);
         waiting.retry = setTimeout(() => {
           if (current !== waiting) return;
           if (!lease.active() || !roomOpen()) {
@@ -268,10 +278,10 @@ function controller({
             role: config.role,
             active,
             budget: session.budget,
-            progress() {
+            progress(displayed) {
               if (!active() || !lease.progress()) return false;
               session.playing = true;
-              session.attempts = 0;
+              if (!together || displayed > 0) session.attempts = 0;
               return true;
             },
             onEnd: () => {
@@ -301,6 +311,7 @@ function controller({
           ? {
               ...config,
               continuous: true,
+              resuming,
               firstContactRetry: session.recover && !resuming,
             }
           : config,
@@ -321,8 +332,14 @@ function controller({
     confirmRoute: (id) => current?.confirmRoute?.(id) ?? false,
     send: (...args) => current?.media?.send(...args) ?? false,
     appended: (...args) => current?.media?.appended(...args) ?? false,
-    failVideo(id) {
+    failVideo(id, reason) {
       if (current?.media && id === current.media.id) {
+        if (
+          together &&
+          reason === "CONGESTION" &&
+          current.session.role === "host"
+        )
+          return current.interrupt();
         stop("MEDIA_FAILED");
         notify();
       }
@@ -442,7 +459,9 @@ export function createGuestEntry(options) {
       try {
         const { hostFingerprint, expiresAt, mediaVersion } =
           parseP2pInvitation(link);
-        if (mediaVersion !== (options.together ? 5 : undefined))
+        if (
+          mediaVersion !== (options.together ? ROOM_MEDIA_VERSION : undefined)
+        )
           return reset("incompatible");
         clearTimeout(timer);
         pending = { id: randomUUID(), link, name, hostFingerprint };

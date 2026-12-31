@@ -33,6 +33,18 @@ test("buffering, gaps in frame feedback and partial appends cannot imply viewing
   assert.equal(watch().appended(0, ranges(1)), 0);
 });
 
+test("the first presented frame permits gap recovery, not a whole-part receipt", () => {
+  const player = watch();
+  const gap = renderer("player", "directGap");
+  const remaining = { ...ranges(7.75), start: () => 1 };
+  assert.equal(player.appended(0, ranges(0.45)), 0);
+  assert.equal(gap(remaining, 0.45, false, true, player.hasFrame), undefined);
+  player.frame(0.375);
+  assert.equal(player.appended(1, remaining), 0);
+  assert.equal(gap(remaining, 0.45, false, true, player.hasFrame), 1);
+  assert.equal(watch().hasFrame, false);
+});
+
 test("checkpoint trails presented frames, never the end of the delivery queue", () => {
   const host = checkpoints(15);
   for (let i = 1; i <= 12; i++)
@@ -75,6 +87,54 @@ test("display history remains usable across many rolling windows", () => {
 });
 
 const align = renderer("player", "createMonitorAlignment");
+
+test("small receipt jitter does not retune the monitor on every packet", () => {
+  const update = align();
+  const rates = new Set();
+  const latency = [183, 223, 174, 257, 194, 228];
+  for (let i = 0; i < 200; i++) {
+    const end = 0.45 * (1 + Math.floor(i / 3));
+    rates.add(
+      update(i, ranges(end), i + 1, i + 1, latency[i % latency.length]),
+    );
+  }
+  assert.deepEqual([...rates], [1.01]);
+  // When the clocks agree, release the correction instead of pinning 1.01x.
+  let rate;
+  for (let i = 200; i < 230; i++)
+    rate = update(i, ranges(i * 0.45), i + 1, i + 1, 0);
+  assert.equal(rate, undefined);
+});
+
+test("monitor does not alternate between adjacent correction steps near a boundary", () => {
+  for (const midpoint of [150, 250, 350, 450]) {
+    const update = align();
+    const rates = new Set();
+    for (let i = 0; i < 200; i++) {
+      const end = 0.45 * (1 + Math.floor(i / 3));
+      const rate = update(
+        i,
+        ranges(end),
+        i + 1,
+        i + 1,
+        midpoint + (i % 2 ? 4 : -4),
+      );
+      if (i >= 50) rates.add(rate);
+    }
+    assert.equal(rates.size, 1, "oscillation at " + midpoint + " ms");
+  }
+});
+
+test("isolated large gaps across many healthy receipts are not a trend", () => {
+  const update = align();
+  for (let i = 0; i <= 202; i++) {
+    const guest = Math.max(0, i - 12);
+    const behind = i === 31 || i >= 201 ? 2 : 0;
+    const rate = update(i, ranges((i + 1) * 0.45), guest, guest - behind, 40);
+    if (i === 31 || i === 201) assert.equal(rate, undefined);
+    if (i === 202) assert(rate > 1);
+  }
+});
 
 test("monitor follows persistent frame drift, not receipt time or individual delayed frames", () => {
   const update = align();

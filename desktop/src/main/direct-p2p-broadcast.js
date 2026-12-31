@@ -73,10 +73,10 @@ function createHostMonitor(el, api) {
   };
 }
 
-// Slow ACKs: hold the source before the hard queue limits. The recorder keeps
-// a continuous WebM timeline (same frame + silence) until delivery catches up.
+// Slow ACKs: hold the source before the hard queue limits. Pause the recorder
+// too: encoding silence during backpressure would keep filling the queue.
 // Never resume a user pause, a disposed encoder or a previous admission.
-function createSourceBrake(clip, button, active) {
+function createSourceBrake(clip, button, active, pipelined = false) {
   const video = clip.video;
   let held = false,
     restarting = false;
@@ -87,13 +87,20 @@ function createSourceBrake(clip, button, active) {
       !video.paused &&
       !clip.pauseRequested &&
       !button.disabled &&
-      (age >= 1500 || queued >= 192 * 1024 || parts >= 6)
+      (pipelined
+        ? age >= 2300 || queued >= 896 * 1024 || parts >= 28
+        : age >= 1500 || queued >= 192 * 1024 || parts >= 6)
     ) {
       held = true;
       button.disabled = true;
       button.textContent = "Ждём сеть…";
       video.pause();
-    } else if (held && age < 400 && queued < 64 * 1024 && parts <= 1) {
+    } else if (
+      held &&
+      (pipelined
+        ? age < 1200 && queued < 256 * 1024 && parts <= 8
+        : age < 400 && queued < 64 * 1024 && parts <= 1)
+    ) {
       held = false;
       restarting = true;
       const restore = () => {
@@ -113,10 +120,59 @@ function createSourceBrake(clip, button, active) {
   };
 }
 
+// Charge drawing and timer jitter to this frame's budget. Reset after a
+// stall instead of trying to encode a burst of missed frames.
+function nextCaptureTime(
+  previous,
+  finished,
+  fps,
+  started = finished,
+  clock = {},
+) {
+  const period = 1000 / fps;
+  const late = started - previous;
+  const quarter = period / 4;
+  const carry = clock.fps === fps ? clock.carry : 0;
+  const recent = clock.fps === fps ? clock.recent : 0;
+  clock.fps = fps;
+  clock.carry = 0;
+  // Don't chase an isolated spike. Recover a large partial delay only
+  // if another slow wake-up occurred in the preceding two intervals.
+  // Spread the correction across two ticks to avoid sampling the same
+  // source frame twice on alternating delays. Never repay a missed tick.
+  clock.recent =
+    late >= period ? 0 : late > quarter ? 2 : Math.max(0, recent - 1);
+  let due = started + period;
+  if (late < period && (late <= period / 2 || recent > 0)) {
+    due -= Math.min(late, quarter) + carry;
+    clock.carry = Math.min(quarter, Math.max(0, late - quarter));
+  }
+  // Include draw cost in the frame budget, but always yield to IPC.
+  return Math.max(due, finished + 4);
+}
+
+// Chromium on Windows can leave a fully decoded file playing at exactly
+// duration without dispatching ended after a network hold. Do not infer EOF
+// from a stalled clock, rounded display time, a seek or a user's pause.
+function sourceAtEnd(clip, now, since) {
+  const v = clip.video;
+  if (
+    clip.pauseRequested ||
+    v.paused ||
+    v.seeking ||
+    v.readyState < 2 ||
+    !Number.isFinite(v.duration) ||
+    v.duration <= 0 ||
+    v.currentTime !== v.duration
+  )
+    return undefined;
+  return since ?? now;
+}
+
 // Both sources share one bounded encoder, queue and grant. No device capture.
 function createDirectBroadcast(api, el) {
   const canvas = el("previewVideo"),
-    ctx = canvas.getContext("2d"),
+    ctx = canvas.getContext("2d", { alpha: false }),
     status = el("movieState");
   const duration = 12000,
     frameMs = 1000 / 15;
@@ -125,11 +181,12 @@ function createDirectBroadcast(api, el) {
   const selector = el("streamQuality");
   const monitor = createHostMonitor(el, api);
   function stopEncoder(r) {
+    r.wake = undefined;
     clearTimeout(r.startup);
     clearTimeout(r.timer);
     clearTimeout(r.end);
     r.events.abort();
-    if (r.recorder?.state === "recording") r.recorder.stop();
+    if (r.recorder && r.recorder.state !== "inactive") r.recorder.stop();
   }
   function release(r) {
     stopEncoder(r);
@@ -181,27 +238,59 @@ function createDirectBroadcast(api, el) {
     ctx.fillStyle = "#c8acff";
     ctx.fillText("640 × 360    •    15 кадров/с    •    440 Гц", 40, 324);
   }
+  // 0.7.2 pump: fill available credit instead of waiting one RTT per piece.
+  // Read blobs in recorder order. ACKs can overlap, decoder appends cannot.
+  const limit = monitor ? 12 : 1;
+  // Two packets, including both 8-byte wire headers, fit the 96 KiB cap.
+  const payload = monitor ? 48 * 1024 - 8 : 48 * 1024;
+  function pump(r) {
+    for (let i = 0; i < Math.min(limit, r.parts.length); i++) {
+      const part = r.parts[i];
+      if (part.ready) continue;
+      if (!part.blob.size && i) break;
+      part.ready = r.read = r.read
+        .then(async () => {
+          if (run !== r) return;
+          const bytes = new Uint8Array(await part.blob.arrayBuffer());
+          if (run !== r) return;
+          if (bytes.length && !r.finished)
+            r.quality?.recorded(bytes, part.slice.capturedAt, part.last);
+          const seq = r.seq++;
+          const demo = !seq && !r.clip && !!bytes.length;
+          part.slice.sentAt ??= performance.now();
+          const tail = monitor && !bytes.length;
+          if (tail) r.draining = true;
+          const localEnd = tail ? monitor.append(r.id, seq, bytes) : null;
+          const sentAt = performance.now();
+          const reply = monitor
+            ? api.sendPart(r.id, seq, bytes, demo)
+            : api.sendPart(r.id, seq, bytes);
+          part.flight = {
+            bytes,
+            seq,
+            demo,
+            tail,
+            localEnd,
+            sentAt,
+            reply: Promise.resolve(reply).catch(() => false),
+          };
+        })
+        .catch(() => fail(r));
+    }
+  }
   async function drain(r) {
     if (r.busy || r !== run) return;
     r.busy = true;
     try {
       while (run === r && r.parts.length) {
-        const { blob, slice, last } = r.parts.shift();
+        pump(r);
+        const part = r.parts[0];
+        const { slice, last } = part;
         r.pending = slice;
-        slice.sentAt ??= performance.now();
-        const bytes = new Uint8Array(await blob.arrayBuffer());
+        await part.ready;
         if (run !== r) return;
-        const seq = r.seq++;
-        // Let both decoders drain concurrently. The new grant may arrive
-        // before the local monitor presents its final frame.
-        const tail = monitor && !bytes.length;
-        if (tail) r.draining = true;
-        const localEnd = tail ? monitor.append(r.id, seq, bytes) : null;
-        if (run !== r) return;
-        const demo = seq === 0 && !r.clip && bytes.length > 0;
-        const receipt = monitor
-          ? await api.sendPart(r.id, seq, bytes, demo)
-          : await api.sendPart(r.id, seq, bytes);
+        const { bytes, seq, demo, tail, localEnd, sentAt, reply } = part.flight;
+        const receipt = await reply;
         if (receipt?.recovering) {
           // Either the room update or this IPC reply may arrive first.
           // An old encoder cannot suspend its successor or advance its clock.
@@ -210,6 +299,7 @@ function createDirectBroadcast(api, el) {
         }
         if (!receipt) throw Error();
         if (run !== r) return;
+        r.lastProgress = performance.now();
         if (tail) {
           await localEnd;
           if (run !== r) return;
@@ -217,15 +307,26 @@ function createDirectBroadcast(api, el) {
           if (r.next) return control.authorize(r.next);
         }
         if (monitor && bytes.length)
-          await monitor.append(r.id, seq, bytes, demo, receipt.displayed);
+          await monitor.append(
+            r.id,
+            seq,
+            bytes,
+            demo,
+            receipt.displayed,
+            performance.now() - sentAt,
+          );
         if (run !== r) return;
         r.checkpoints?.acknowledge(
           receipt.displayed,
-          r.seq,
+          seq + 1,
           last && slice.mark,
         );
+        r.parts.shift();
         r.pending = undefined;
         r.queued -= bytes.length;
+        // An ACK can free the queue just after the 200 ms brake poll.
+        // Wake once; tick still verifies the brake and the active session.
+        if (r.wake && r.queued < 256 * 1024 && r.parts.length <= 8) r.wake();
         r.sent += bytes.length;
         if (last && bytes.length && r.quality && !r.finished) {
           r.quality.sample({ ...slice, now: performance.now() });
@@ -250,9 +351,17 @@ function createDirectBroadcast(api, el) {
   }
   function enqueue(r, blob) {
     if (run !== r) return;
-    const pieces = Math.max(1, Math.ceil(blob.size / 49152));
-    if (r.queued + blob.size > 384 * 1024 || r.parts.length + pieces > 16)
-      return fail(r);
+    const pieces = Math.max(1, Math.ceil(blob.size / payload));
+    if (
+      r.queued + blob.size > (monitor ? 1536 : 384) * 1024 ||
+      r.parts.length + pieces > (monitor ? 48 : 16)
+    ) {
+      if (!monitor || !r.clip || blob.size > 1536 * 1024) return fail(r);
+      // Do not skip bytes of a WebM stream or turn congestion into a dead room.
+      control.authorize(undefined, true);
+      void api.failVideo(r.id, "CONGESTION");
+      return;
+    }
     r.queued += blob.size;
     const slice = {
       size: blob.size,
@@ -262,12 +371,13 @@ function createDirectBroadcast(api, el) {
     if (blob.size && !r.finished)
       r.quality?.produced(blob.size, slice.capturedAt);
     if (blob.size === 0) r.parts.push({ blob, slice });
-    for (let i = 0; i < blob.size; i += 49152)
+    for (let i = 0; i < blob.size; i += payload)
       r.parts.push({
-        blob: blob.slice(i, i + 49152),
+        blob: blob.slice(i, i + payload),
         slice,
-        last: i + 49152 >= blob.size,
+        last: i + payload >= blob.size,
       });
+    pump(r);
     void drain(r);
   }
 
@@ -283,8 +393,10 @@ function createDirectBroadcast(api, el) {
     );
     const w = video.videoWidth * scale,
       h = video.videoHeight * scale;
-    ctx.fillStyle = "black";
-    ctx.fillRect(0, 0, width, height);
+    if (w < width || h < height) {
+      ctx.fillStyle = "black";
+      ctx.fillRect(0, 0, width, height);
+    }
     ctx.drawImage(video, (width - w) / 2, (height - h) / 2, w, h);
   }
   async function publish(clip, previous) {
@@ -294,6 +406,7 @@ function createDirectBroadcast(api, el) {
       seq: 0,
       sent: 0,
       parts: [],
+      read: Promise.resolve(),
       queued: 0,
       clip,
       events: new AbortController(),
@@ -323,7 +436,8 @@ function createDirectBroadcast(api, el) {
           if (!monitor) source.connect(r.audio.destination);
           // Attach everything before the first asynchronous play. A
           // MediaElementSource cannot be created twice for the same video.
-          r.stream = canvas.captureStream(24);
+          // One capture per draw, not a second, unsynchronised 24 Hz timer.
+          r.stream = canvas.captureStream(monitor ? 0 : 24);
           r.stream.addTrack(dest.stream.getAudioTracks()[0]);
         }
         r.checkpoints = createDirectCheckpoints(clip.video.currentTime);
@@ -335,10 +449,17 @@ function createDirectBroadcast(api, el) {
           "seeking",
           () => {
             r.checkpoints.seek(clip.video.currentTime);
+            r.atEnd = undefined;
           },
           { signal: r.events.signal },
         );
-        r.quality = createDirectQuality(clip.video, !!selector);
+        if (monitor) r.capture = r.stream.getVideoTracks()[0];
+        r.quality = createDirectQuality(
+          clip.video,
+          !!selector,
+          monitor && el("monitorVideo"),
+          Boolean(previous?.stream),
+        );
         if (selector) {
           const choose = () => {
             if (!r.quality.choose(Number(selector.value))) {
@@ -356,12 +477,14 @@ function createDirectBroadcast(api, el) {
             clip,
             el("pause"),
             () => run === r && !r.finished,
+            true,
           );
         for (const event of ["seeking", "pause", "playing"]) {
           clip.video.addEventListener(event, r.quality.reset, {
             signal: r.events.signal,
           });
         }
+        r.capture?.requestFrame();
         drawVideo(clip.video, r.quality.profile);
       } else {
         const tone = r.audio.createOscillator(),
@@ -377,17 +500,24 @@ function createDirectBroadcast(api, el) {
         r.stream.addTrack(dest.stream.getAudioTracks()[0]);
       }
       const recorder = (r.recorder = new MediaRecorder(r.stream, {
-        mimeType: "video/webm;codecs=vp8,opus",
+        // Only a buffered movie uses the shared monitor/guest codec.
+        // The standalone sender and the quiet demo keep their VP8 format.
+        mimeType:
+          monitor && clip ? bufferedMovieMime() : "video/webm;codecs=vp8,opus",
         videoBitsPerSecond:
           selector && clip
             ? clip.video.videoHeight >= 1080
-              ? 2400000
+              ? monitor
+                ? 1950000
+                : 2400000
               : clip.video.videoHeight >= 720
                 ? 1550000
                 : 640000
             : 480000,
-        audioBitsPerSecond: 48000,
-        videoKeyFrameIntervalDuration: 2000,
+        audioBitsPerSecond: monitor && clip ? 128000 : 48000,
+        // After a gap in the captured video, a decoder may have to wait
+        // for the next keyframe. Limit that tail for buffered movies.
+        videoKeyFrameIntervalDuration: monitor && clip ? 500 : 2000,
       }));
 
       recorder.ondataavailable = ({ data }) => {
@@ -418,20 +548,63 @@ function createDirectBroadcast(api, el) {
         clip.video.addEventListener("ended", finish, {
           signal: r.events.signal,
         });
+      let due = start + frameMs;
+      const clock = {};
       function tick() {
+        r.wake = undefined;
         if (run !== r || r.finished) return;
         if (clip) {
-          // Do not wait for a late ACK while encoding more HD frames behind it.
-          if (r.pending)
-            r.quality.stalled(r.pending.capturedAt, performance.now());
-          const held = r.brake?.(
-            r.pending ? performance.now() - r.pending.capturedAt : 0,
-            r.queued,
-            r.parts.length,
-          );
+          // A slice may span several in-flight packets. The age of the
+          // slice includes progress on its predecessors, not just a stall.
+          const now = performance.now();
+          if (monitor) {
+            r.atEnd = sourceAtEnd(clip, now, r.atEnd);
+            if (r.atEnd !== undefined && now - r.atEnd >= 650) return finish();
+          }
+          const progress = r.pending
+            ? Math.max(
+                r.pending.capturedAt,
+                monitor ? (r.lastProgress ?? 0) : 0,
+              )
+            : now;
+          if (r.pending) {
+            const waiting = r.parts[limit];
+            r.quality.stalled(
+              r.pending.capturedAt,
+              now,
+              !!waiting && now - waiting.slice.capturedAt > 250,
+              progress,
+            );
+          }
+          const held = r.brake?.(now - progress, r.queued, r.parts.length);
+          if (held && recorder.state === "recording") recorder.pause();
+          if (!held && recorder.state === "paused") recorder.resume();
+          if (r.capture) r.quality.capture(now, held, now - due);
+          r.quality.observe(performance.now(), held, now - progress);
+          r.capture?.requestFrame();
           drawVideo(clip.video, r.quality.profile);
           if (held) {
+            clock.fps = undefined;
+            due = performance.now() + 200;
             r.timer = setTimeout(tick, 200);
+            r.wake = () => {
+              r.wake = undefined;
+              clearTimeout(r.timer);
+              due = performance.now();
+              r.timer = setTimeout(tick, 0);
+            };
+            return;
+          }
+          if (r.capture) {
+            const finished = performance.now();
+            due = nextCaptureTime(
+              due,
+              finished,
+              r.quality.profile.fps,
+              now,
+              clock,
+            );
+            r.timer = setTimeout(tick, Math.ceil(due - finished));
             return;
           }
         } else draw(Math.min(duration, performance.now() - start));
@@ -476,7 +649,9 @@ function createDirectBroadcast(api, el) {
         old.parts.length = 0;
         video.pause();
         if (
-          !old.paused &&
+          // In a buffered room the source can be seconds ahead even when
+          // paused. A user seek already resets the checkpoint to its target.
+          (monitor || !old.paused) &&
           !video.seeking &&
           Number.isFinite(old.checkpoints?.position)
         )

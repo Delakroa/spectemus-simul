@@ -31,6 +31,32 @@ function createPlaybackWindow(full = false) {
   };
 }
 
+// In a burst, leave headroom for the next recorder slice before appending
+// it. Keep the 10 s hard limit on actual media timestamps, even on refill.
+// Holding the ordered receipt paces the sender without dropping WebM bytes.
+async function waitForPlaybackRoom(video, signal, blocked) {
+  let since = performance.now();
+  const until = since + 2400;
+  let position = video.currentTime;
+  for (;;) {
+    if (signal.aborted) return;
+    const b = video.buffered;
+    if (!b.length || b.end(b.length - 1) - video.currentTime <= 8.5) return;
+    const now = performance.now();
+    if (now >= until) throw Error("BUFFER_STALLED");
+    // A wait can precede the append that reveals the next range.
+    // The full queue cannot drain by waiting for yet another append.
+    if (position !== video.currentTime) {
+      position = video.currentTime;
+      since = now;
+    } else if (now - since >= 500) {
+      blocked?.();
+      since = now;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 // A later range across a gap does not count towards playable time.
 function directReserve(ranges, position) {
   for (let i = 0; i < ranges.length; i++) {
@@ -42,41 +68,146 @@ function directReserve(ranges, position) {
 
 // A sealed short hole in the ordered WebM timeline cannot refill. Play
 // the remaining frames first. Never jump to the live edge or over a long gap.
-function directGap(ranges, position, end) {
-  if (position <= 0 || !Number.isFinite(position)) return;
+function directGap(
+  ranges,
+  position,
+  end,
+  movie = false,
+  presentedWait = false,
+  playingThrough = false,
+) {
+  if (position < 0 || !Number.isFinite(position)) return;
+  // The first WebM timestamp can be slightly positive. There are no
+  // frames before it; waiting at zero cannot increase playable reserve.
+  if (movie && position === 0 && ranges.length) {
+    const first = ranges.start(0);
+    if (first > 0.05 && first <= 0.75) return first;
+  }
+  // Under encoder pressure Chromium can discard the range we played
+  // through before the next update. Only then is there no preceding
+  // range for the loop below. Never skip buffered video or a long hole.
+  if (movie && presentedWait && position > 0 && ranges.length) {
+    const first = ranges.start(0);
+    if (
+      first > position &&
+      first - position <= 0.75 &&
+      (end || ranges.length > 1 || ranges.end(0) - first >= 0.6)
+    )
+      return first;
+  }
   for (let i = 1; i < ranges.length; i++) {
     const before = ranges.end(i - 1),
       after = ranges.start(i);
-    if (position < ranges.start(i - 1) || position >= after) continue;
-    if (
-      after - before > 0.75 ||
-      after <= before ||
-      (!end && ranges.end(i) - after < 0.6)
-    )
+    if (position + 0.05 < ranges.start(i - 1) || position >= after) continue;
+    if (after - before > 0.75 || after <= before) return;
+    // Only the last range can still grow. Waiting for a sealed middle
+    // range to reach 600 ms can block both playback and the next append.
+    const length = ranges.end(i) - after;
+    const atEdge = position >= before - 0.045;
+    if (!end && length < 0.6 && (!movie || (atEdge && i === ranges.length - 1)))
       return;
-    if (position >= before - 0.045) return after + 0.001;
-    if (before - position < 2) return "drain";
+    // Discontinuous video timestamps do not necessarily stop the media
+    // clock. Seeking a healthy decoder into an isolated group of frames
+    // can strand it in HAVE_METADATA before the next random access point.
+    if (atEdge && movie && playingThrough) return "drain";
+    if (atEdge) return after + Math.min(0.001, length / 2);
+    // The following range cannot fill a sealed gap. Let even the initial
+    // range play if it is shorter than the refill target.
+    if (before - position < (movie ? 7.8 : 2)) return "drain";
   }
 }
-function createDirectBuffer() {
-  let target = 1.65;
-  let catchUp = false;
+function createDirectBuffer(movie = false, resumed = false) {
+  // 0.7.2 startup reserve. Leave headroom below the hard MSE ceiling.
+  // Only the first movie after re-admission gets a short start. The
+  // depleted-reserve policy rebuilds the cushion; starvation still refills.
+  // Leave the 3 s upgrade guard plus one recorder slice. Both players
+  // must use the same target even if one decoder reports metadata later.
+  const initial = 7.4;
+  let target = movie ? (resumed ? 3.5 : initial) : 1.65;
+  let catchUp = false,
+    draining = false;
+  let lowSince,
+    lastLow,
+    rebuilding = false;
   let refillAt = -Infinity,
-    reserve = 2;
-  return (ahead, end) => {
+    reserve = movie ? initial : 2;
+  return (ahead, end, gap, ranges, position) => {
+    // A sealed range must play out, but it isn't the end of the movie.
+    // Prime the continuation before showing a short prefix. Don't count
+    // it in 'ahead' or wait past the 8.5 s backpressure boundary.
+    if (!end && gap === "drain") {
+      lowSince = lastLow = undefined;
+      if (
+        !draining &&
+        movie &&
+        target &&
+        ahead < target &&
+        ranges?.length > 1
+      ) {
+        const last = ranges.length - 1;
+        const tail = ranges.end(last);
+        if (tail - ranges.start(last) < target && tail - position < 7.8)
+          return { target, rate: 1 };
+      }
+      // The distance to the tail shrinks as we play. Do not re-arm
+      // buffering mid-range once this prefix was cleared to drain.
+      draining = true;
+      return { target: 0, rate: 1 };
+    }
+    draining = false;
     if (end) {
       target = 0;
       catchUp = false;
     } else if (ahead < 0.2 && !target) {
       const now = performance.now();
-      reserve = now - refillAt < 20000 ? Math.min(3.5, reserve + 0.5) : 2;
+      reserve = movie
+        ? 7.8
+        : now - refillAt < 20000
+          ? Math.min(3.5, reserve + 0.5)
+          : 2;
       refillAt = now;
       target = reserve;
     }
-    if (ahead >= target) target = 0;
+    if (ahead >= target) {
+      if (movie && resumed && target > 0 && target < reserve) rebuilding = true;
+      target = 0;
+    }
     catchUp = !end && ahead > (catchUp ? reserve : reserve + 1.2);
-    return { target, rate: catchUp ? 1.04 : 1 };
+    // Pausing the recorder spends some of the initial reserve permanently
+    // at 1x. Rebuild only after sustained pressure, never on a single dip.
+    if (!movie || target || end || ahead >= 5) {
+      lowSince = lastLow = undefined;
+      rebuilding = false;
+    } else if (!rebuilding) {
+      // Rebuild before a second backlog costs us HD. A 450 ms fragment
+      // can straddle 3 s repeatedly; use one clock across that boundary.
+      // A long gap between observations is not proof of sustained pressure.
+      if (ahead >= 4.5) lowSince = lastLow = undefined;
+      else {
+        const now = performance.now();
+        if (lastLow === undefined || now - lastLow > 2000) lowSince = now;
+        lastLow = now;
+        rebuilding = now - lowSince >= 2000;
+      }
+    }
+    return { target, rate: catchUp ? 1.04 : rebuilding ? 0.98 : 1 };
   };
+}
+
+function directPlayoutRate(policy, sync, end) {
+  if (end || policy.target) return 1;
+  if (sync === undefined) return policy.rate;
+  // Keep the host's phase correction relative to the rebuilding clock.
+  return policy.rate < 1 ? Math.max(0.92, sync * policy.rate) : sync;
+}
+
+// The guest fills the initial reserve first. Acknowledge immediately; give
+// the same fragment time to reach the host monitor before starting playback.
+function directStartDelay(ackMs, resumed = false) {
+  const returnMs = Number.isFinite(ackMs) && ackMs > 0 ? ackMs / 2 : 0;
+  // Allow for the measured 700–900 ms round trip on the first playout.
+  // Recovery retains the short budget; never delay the receipt itself.
+  return Math.max(0, (resumed ? 200 : 350) - returnMs);
 }
 
 // MSE time is continuous even while the host pauses or seeks its file.
@@ -87,6 +218,9 @@ function createDisplayedParts() {
     lastEnd = 0,
     count = 0;
   return {
+    get hasFrame() {
+      return presented >= 0;
+    },
     frame(time) {
       if (Number.isFinite(time) && time > presented) presented = time;
     },
@@ -109,10 +243,37 @@ function createDisplayedParts() {
 function createMonitorAlignment() {
   const ends = new Map();
   let trend = 0;
-  return (seq, ranges, guest, local) => {
+  let estimate,
+    step = 0;
+  return (seq, ranges, guest, local, elapsed) => {
     if (ranges.length) ends.set(seq + 1, ranges.end(ranges.length - 1));
     if (ends.size > 192) ends.delete(ends.keys().next().value);
-    const gap = ends.get(guest) - ends.get(local);
+    let gap = ends.get(guest) - ends.get(local);
+    // Compare the same presentation instant. A receipt describes a frame
+    // before its return trip. Filter quantised fragment boundaries and
+    // ignore outliers; never advance the recovery checkpoint by this estimate.
+    if (
+      Number.isFinite(elapsed) &&
+      Number.isFinite(gap) &&
+      elapsed < 1000 &&
+      Math.abs(gap) < 0.6
+    ) {
+      trend = 0;
+      const current = gap + Math.min(0.3, elapsed / 2000);
+      estimate =
+        estimate === undefined ? current : estimate * 0.85 + current * 0.15;
+      // Several receipts can describe one encoded frame. Avoid resetting
+      // the media clock for every tiny difference in their arrival times.
+      // Engage at 75 ms, release below 50 ms, step by 0.5%, cap at 2.5%.
+      const gapMs = estimate * 1000;
+      if (Math.abs(gapMs) <= 50 || (!step && Math.abs(gapMs) <= 75)) step = 0;
+      // Keep 10 ms of hysteresis past each 25 ms rounding boundary.
+      else if (Math.abs(gapMs - step * 50) > 35)
+        step = Math.sign(gapMs) * Math.min(5, Math.round(Math.abs(gapMs) / 50));
+      return step ? 1 + step / 200 : undefined;
+    }
+    estimate = undefined;
+    step = 0;
     if (!Number.isFinite(gap) || Math.abs(gap) < 0.3) {
       trend = 0;
       return undefined;
@@ -128,9 +289,10 @@ function createMonitorAlignment() {
 
 // Chromium can stall at HAVE_CURRENT_DATA for seconds in the middle of
 // a continuous WebM range. Re-prime just this decoder, never seek the
-// host's source file or bridge a hole in the received movie.
-function watchBufferedWait(video, signal, active) {
+// host's source file. Only a presented movie may drain a sealed short gap.
+function watchBufferedWait(video, signal, active, movie = () => false) {
   let pending,
+    lastEdge = -1,
     retryAt = 0;
   const cancel = () => {
     if (pending !== undefined) clearTimeout(pending);
@@ -144,38 +306,73 @@ function watchBufferedWait(video, signal, active) {
     !video.seeking &&
     video.readyState === 2 &&
     video.currentTime > 0;
-  video.addEventListener(
-    "waiting",
-    () => {
-      if (pending !== undefined || !eligible() || performance.now() < retryAt)
+  function checkWait() {
+    if (pending !== undefined || !eligible()) return;
+    if (performance.now() < retryAt && !movie()) return;
+    const position = video.currentTime;
+    pending = setTimeout(() => {
+      pending = undefined;
+      if (!eligible() || Math.abs(video.currentTime - position) > 0.02) return;
+      recover(false);
+    }, 240);
+  }
+  function recover(blocked) {
+    if (!eligible() || (blocked && !movie())) return;
+    const { buffered, currentTime } = video;
+    for (let i = 0; i < buffered.length; i++) {
+      if (buffered.start(i) > currentTime) return;
+      const tail = buffered.end(i) - currentTime;
+      if (tail < 0.6) {
+        // Sparse pictures can stall the decoder just beyond the
+        // normal 45 ms edge. A later range cannot extend this one.
+        // Only after a stationary wait, and at most one short step.
+        // Only a full queue with no progress for 500 ms can
+        // advance past up to one stranded 450 ms recorder slice.
+        if (
+          tail <= 0 ||
+          tail > (blocked ? 0.45 : 0.1) ||
+          i + 1 >= buffered.length ||
+          !movie()
+        )
+          continue;
+        // A second sealed range can block the same append before
+        // the decoder cooldown expires. Cross each edge only once.
+        const edge = buffered.end(i);
+        if (edge <= lastEdge) return;
+        const next = directGap(buffered, edge, false, true);
+        if (typeof next !== "number" || next - currentTime > 0.75) return;
+        lastEdge = edge;
+        retryAt = performance.now() + 4000;
+        // A wait during seeking can precede seeked and never repeat.
+        // Recheck only this decoder's own step after it lands.
+        video.addEventListener("seeked", checkWait, { signal, once: true });
+        video.currentTime = next;
         return;
-      const position = video.currentTime;
-      pending = setTimeout(() => {
-        pending = undefined;
-        if (!eligible() || Math.abs(video.currentTime - position) > 0.02)
-          return;
-        const { buffered, currentTime } = video;
-        for (let i = 0; i < buffered.length; i++) {
-          if (buffered.start(i) > currentTime) return;
-          if (buffered.end(i) - currentTime < 0.6) continue;
-          retryAt = performance.now() + 4000;
-          video.currentTime = currentTime + 0.001;
-          return;
-        }
-      }, 240);
-    },
-    { signal },
-  );
+      }
+      if (blocked || performance.now() < retryAt) return;
+      retryAt = performance.now() + 4000;
+      video.currentTime = currentTime + 0.001;
+      return;
+    }
+  }
+  video.addEventListener("waiting", checkWait, { signal });
   for (const event of ["playing", "pause", "seeking", "ended"])
     video.addEventListener(event, cancel, { signal });
   signal.addEventListener("abort", cancel, { once: true });
+  return () => recover(true);
 }
 
+// Same Electron build at both ends. Choose the format before creating
+// the SourceBuffer, once the first packet identifies a movie or demo.
+function bufferedMovieMime() {
+  return 'video/webm; codecs="vp9,opus"';
+}
 function createDirectPlayer(api, el) {
   const video = el("video"),
     status = el("movieState");
-  const mime = 'video/webm; codecs="vp8,opus"';
-  let run, frozen;
+  let run,
+    frozen,
+    resumeNext = false;
   // Playback settings stay on this device. The demo never inherits movie volume.
   const movieAudio = {
     muted: !api.isMonitor,
@@ -207,6 +404,7 @@ function createDirectPlayer(api, el) {
     const old = run;
     run = undefined;
     if (old) {
+      if (old.startTimer !== undefined) clearTimeout(old.startTimer);
       if (old.callback !== undefined)
         video.cancelVideoFrameCallback(old.callback);
       old.events.abort();
@@ -261,6 +459,10 @@ function createDirectPlayer(api, el) {
     });
   }
   async function start(r) {
+    const mime =
+      api.waitForEnd && r.demo === false
+        ? bufferedMovieMime()
+        : 'video/webm; codecs="vp8,opus"';
     if (!MediaSource.isTypeSupported(mime)) throw Error();
     const source = (r.source = new MediaSource());
     r.url = URL.createObjectURL(source);
@@ -282,15 +484,34 @@ function createDirectPlayer(api, el) {
   }
   function update(r) {
     if (r !== run || !r.hasMedia || video.ended) return;
-    const gap = directGap(video.buffered, video.currentTime, r.end);
+    const gap = directGap(
+      video.buffered,
+      video.currentTime,
+      r.end,
+      api.waitForEnd && r.demo === false,
+      r.displayed.hasFrame && !video.seeking && video.readyState <= 2,
+      r.playing &&
+        r.displayed.hasFrame &&
+        !video.paused &&
+        video.readyState >= 3,
+    );
     if (typeof gap === "number" && !video.seeking && !r.blocked) {
       video.currentTime = gap;
     }
     const ahead = directReserve(video.buffered, video.currentTime);
-    const policy = r.policy(ahead, r.end || gap === "drain");
+    const policy = r.policy(
+      ahead,
+      r.end,
+      gap,
+      video.buffered,
+      video.currentTime,
+    );
     const { target } = policy;
-    const rate =
-      !target && !r.end && r.syncRate !== undefined ? r.syncRate : policy.rate;
+    const rate = directPlayoutRate(
+      policy,
+      r.syncRate,
+      r.end || gap === "drain",
+    );
     if (video.playbackRate !== rate) video.playbackRate = rate;
     el("reserve").textContent =
       "В запасе: " +
@@ -306,6 +527,27 @@ function createDirectPlayer(api, el) {
       }
       status.textContent = "Буферизация до " + target + " с…";
     } else if (!r.playing && !r.blocked) {
+      if (r.startTimer !== undefined) return;
+      if (
+        !r.started &&
+        api.waitForEnd &&
+        r.demo === false &&
+        !r.end &&
+        (!gap || gap === "drain")
+      ) {
+        r.started = true;
+        const delay = directStartDelay(
+          api.isMonitor ? r.ackMs : undefined,
+          r.resumed,
+        );
+        if (delay) {
+          r.startTimer = setTimeout(() => {
+            r.startTimer = undefined;
+            update(r);
+          }, delay);
+          return;
+        }
+      }
       r.playing = true;
       const request = ++r.request;
       void video.play().catch(() => {
@@ -317,7 +559,7 @@ function createDirectPlayer(api, el) {
       });
     }
   }
-  api.onPart(async (id, seq, bytes, demo, guestPrefix) => {
+  api.onPart(async (id, seq, bytes, demo, guestPrefix, elapsed) => {
     // END confirms delivery, not presentation. Leave the guest buffer alone
     // until the host actually starts the next movie.
     if (run?.end && run.nextId === id && id) authorize(id, false, true);
@@ -334,6 +576,8 @@ function createDirectPlayer(api, el) {
     try {
       if (seq === 0 && typeof demo === "boolean") {
         r.demo = demo;
+        if (api.waitForEnd && !demo)
+          r.policy = createDirectBuffer(true, r.resumed);
         video.muted = demo || movieAudio.muted;
         video.volume = demo ? 0.1 : movieAudio.volume;
         el("volume").value = String(video.volume);
@@ -342,7 +586,12 @@ function createDirectPlayer(api, el) {
       if (!r.source) await start(r);
       if (run !== r) return;
       if (bytes.length) {
+        if (api.isMonitor) r.ackMs = elapsed;
         r.history.reserve(bytes.length);
+        if (api.waitForEnd && r.demo === false) {
+          await waitForPlaybackRoom(video, r.events.signal, r.blockedAppend);
+          if (run !== r) return;
+        }
         await once(r.buffer, "updateend", r, () =>
           r.buffer.appendBuffer(bytes),
         );
@@ -369,7 +618,13 @@ function createDirectPlayer(api, el) {
       if (bytes.length) {
         r.count = r.displayed.appended(seq, r.buffer.buffered);
         if (api.isMonitor && Number.isSafeInteger(guestPrefix)) {
-          r.syncRate = r.align(seq, r.buffer.buffered, guestPrefix, r.count);
+          r.syncRate = r.align(
+            seq,
+            r.buffer.buffered,
+            guestPrefix,
+            r.count,
+            elapsed,
+          );
           update(r);
         }
       } else if (api.waitForEnd && !video.ended) {
@@ -411,6 +666,9 @@ function createDirectPlayer(api, el) {
       return;
     }
     if (recovering) {
+      // The hidden monitor may not have received an ACK yet. Latch on the
+      // room transition, not on how many frames this side has presented.
+      resumeNext = true;
       if (!run) return;
       const still = el("still");
       frozen = { muted: video.muted };
@@ -432,6 +690,7 @@ function createDirectPlayer(api, el) {
       status.textContent = "Показ приостановлен на время восстановления";
       return;
     }
+    if (!id) resumeNext = false;
     if (id === run?.id && !frozen) return;
     const saved = frozen ?? (firstPart ? { muted: video.muted } : undefined);
     frozen = undefined;
@@ -448,6 +707,7 @@ function createDirectPlayer(api, el) {
     }
     const r = (run = {
       id,
+      resumed: resumeNext,
       seq: 0,
       events: new AbortController(),
       policy: createDirectBuffer(),
@@ -456,11 +716,13 @@ function createDirectPlayer(api, el) {
       count: 0,
       request: 0,
     });
+    resumeNext = false;
     const options = { signal: r.events.signal };
-    watchBufferedWait(
+    r.blockedAppend = watchBufferedWait(
       video,
       options.signal,
       () => run === r && r.playing && !r.blocked && !r.end && r.hasMedia,
+      () => api.waitForEnd && r.demo === false && r.displayed.hasFrame,
     );
     for (const event of ["timeupdate", "waiting", "resize", "seeked"])
       video.addEventListener(event, () => update(r), options);

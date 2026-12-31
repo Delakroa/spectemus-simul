@@ -77,7 +77,7 @@ function VoicePanel({ id, socialId }: { id: number; socialId: string }) {
     <section className="room-card direct-voice">
       <h3>
         <Mic size={17} />
-        Голос
+        Голосовой чат
       </h3>
       <div className="direct-buttons">
         <button
@@ -86,7 +86,7 @@ function VoicePanel({ id, socialId }: { id: number; socialId: string }) {
           onClick={() => (speaking || mode === "starting" ? stop() : void start(true))}
         >
           {speaking ? <MicOff size={16} /> : <Mic size={16} />}
-          {speaking ? "Отключить голос" : mode === "starting" ? "Отменить" : "Включить микрофон"}
+          {speaking ? "Выйти из разговора" : mode === "starting" ? "Отменить" : "Включить микрофон"}
         </button>
         {mode !== "starting" && (
           <button
@@ -94,7 +94,11 @@ function VoicePanel({ id, socialId }: { id: number; socialId: string }) {
             className="button"
             onClick={() => (mode === "listen" ? stop() : void start(false))}
           >
-            {mode === "listen" ? "Не слушать" : "Только слушать"}
+            {mode === "listen"
+              ? "Выйти из разговора"
+              : speaking
+                ? "Выключить микрофон"
+                : "Слушать собеседника"}
           </button>
         )}
       </div>
@@ -119,12 +123,12 @@ function VoicePanel({ id, socialId }: { id: number; socialId: string }) {
       <p role="status" id="voiceState" data-mode={mode} data-receiving={hearing}>
         {error ||
           (speaking
-            ? "Микрофон включён"
+            ? "Приём голоса и микрофон включены"
             : mode === "starting"
               ? "Включаем голос…"
               : mode === "listen"
                 ? "Вы слушаете · микрофон выключен"
-                : "Микрофон выключен")}
+                : "Голосовой чат выключен. Звук фильма — в плеере.")}
       </p>
     </section>
   );

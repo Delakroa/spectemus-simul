@@ -10,6 +10,43 @@ import {
   P2P_VERSION,
 } from "../preview/diagnostics.mjs";
 import { receipt, packet, END, DATA } from "../main/p2p-video-packet.mjs";
+import { packetCadence } from "./p2p-cadence.mjs";
+
+test("bench: count pre-wire frames by media time, including complete empty seconds", () => {
+  const c = packetCadence();
+  for (const line of [
+    "N/A",
+    "0.024",
+    "0.065",
+    "1.000",
+    "1.999",
+    "3.100",
+    "3.14",
+  ])
+    c.add(line);
+  assert.deepEqual(c.summary(), {
+    videoPacketsPerSecond: [2, 2, 0],
+    maxGapMs: 1101,
+    gapAt: 1.999,
+    keyframes: 0,
+    maxKeyGapMs: null,
+  });
+});
+
+test("bench: measure actual WebM keyframe cadence independently of recorder slices", () => {
+  const c = packetCadence();
+  for (const packet of [
+    "0.000,K__",
+    "0.042,___",
+    "0.541,K_",
+    "0.2,K_",
+    "1.041,K__",
+  ])
+    c.add(packet);
+  assert.equal(c.summary().keyframes, 3);
+  assert.equal(c.summary().maxKeyGapMs, 541);
+  assert.deepEqual(c.summary().videoPacketsPerSecond, [3]);
+});
 
 function attach(stats) {
   let handlers;
@@ -41,7 +78,7 @@ test("preview reports only counters and fixed codes, not a room or payload", () 
   handlers.onClose("private");
   assert.deepEqual(report(), {
     build: P2P_BUILD,
-    protocol: 5,
+    protocol: 7,
     platform: process.platform,
     arch: process.arch,
     role: "host",
@@ -73,6 +110,51 @@ test("only fixed ICE stages for the current attempt reach diagnostics", () => {
   fresh.handlers.onNetwork("ICE_CHECKING");
   fresh.wire.enableMedia();
   assert.equal(JSON.parse(stats.report()).network, undefined);
+});
+
+test("route failures preserve only a fixed, current reason through closure", () => {
+  const stats = previewDiagnostics();
+  stats.select("host");
+  for (const reason of [
+    "PAIR_CHANGED",
+    "PAIR_UNSTABLE",
+    "BINDING_CHANGED",
+    "LEASE_CHANGED",
+    "LEASE_CHECK_FAILED",
+    "MEDIA_QUEUE_TIMEOUT",
+  ]) {
+    const { handlers } = attach(stats);
+    handlers.onObservation(reason);
+    handlers.onObservation("private");
+    handlers.onClose("ROUTE_CHANGED");
+    handlers.onObservation("PEER_LEFT");
+    assert.equal(JSON.parse(stats.report()).route, reason);
+    assert(!stats.report().includes("private"));
+  }
+});
+
+test("the last stop includes its own route detail after reconnect, never the previous room's", () => {
+  const stats = previewDiagnostics();
+  const report = () => JSON.parse(stats.report());
+  stats.select("host");
+  const old = attach(stats);
+  old.handlers.onObservation("RECHECK_TIMEOUT");
+  old.handlers.onClose("NOT_DIRECT");
+  const next = attach(stats);
+  next.wire.enableMedia();
+  old.handlers.onObservation("PEER_LEFT");
+  assert.equal(report().route, undefined);
+  assert.equal(report().lastStop, "NOT_DIRECT");
+  assert.equal(report().lastStopDetail, "RECHECK_TIMEOUT");
+  next.handlers.onObservation("private");
+  next.handlers.onClose("LINK_LOST");
+  assert.equal(report().lastStopDetail, undefined);
+  const third = attach(stats);
+  third.handlers.onObservation("PAIR_CHANGED");
+  third.handlers.onClose("ROUTE_CHANGED");
+  stats.select("guest");
+  assert.equal(report().lastStopDetail, undefined);
+  assert(!stats.report().includes("private"));
 });
 
 test("late control and media callbacks cannot overwrite a new role or recovery", () => {
@@ -160,6 +242,32 @@ test("journal records completed transfers and actual timeout without room or med
   assert.equal(JSON.parse(stats.report()).lastStop, "RECOVERY_TIMEOUT");
 });
 
+test("local media interruption cannot inherit the previous wire's route failure", () => {
+  const stats = previewDiagnostics();
+  stats.select("host");
+  const old = attach(stats);
+  old.handlers.onObservation("PAIR_CHANGED");
+  old.handlers.onClose("ROUTE_CHANGED");
+  stats.observe({ connection: { phase: "RECOVERING" } });
+  assert.equal(JSON.parse(stats.report()).lastStopDetail, "PAIR_CHANGED");
+  const current = attach(stats);
+  current.wire.enableMedia();
+  current.handlers.receive(receipt(0, 0, 4));
+  stats.observe({ connection: { phase: "RECOVERING" } });
+  current.handlers.onClose("CLOSED");
+  attach(stats);
+  const report = JSON.parse(stats.report());
+  assert.equal(report.lastStop, "LINK_LOST");
+  assert.equal(report.lastStopDetail, "MEDIA_INTERRUPTED");
+});
+test("closing the old wire during congestion preserves a pending recovery", () => {
+  const stats = previewDiagnostics();
+  stats.select("host");
+  const { handlers } = attach(stats);
+  stats.observe({ connection: { phase: "RECOVERING" } });
+  handlers.onClose("CLOSED");
+  assert.equal(JSON.parse(stats.report()).stage, "RECOVERING");
+});
 test("late wire teardown cannot replace the timeout with CLOSED", () => {
   const stats = previewDiagnostics();
   stats.select("guest");

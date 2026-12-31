@@ -9,6 +9,7 @@ import {
   verify,
 } from "node:crypto";
 import { exact, opaque } from "./direct-guest-protocol.mjs";
+import { ROOM_MEDIA_VERSION } from "./p2p-video-packet.mjs";
 
 export const P2P_INVITE_PREFIX = "spectemus-simul://p2p-join/#invite=";
 export const P2P_TTL_SECONDS = 600;
@@ -36,7 +37,7 @@ function invalid() {
   throw Error("P2P_INVITE_INVALID");
 }
 function validate(payload) {
-  const keys = [4, 5].includes(payload?.mediaVersion)
+  const keys = [4, 5, 6, ROOM_MEDIA_VERSION].includes(payload?.mediaVersion)
     ? continuousFields
     : fields;
   if (

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { createAdmission } from "./p2p-admission.mjs";
+import { ROOM_MEDIA_VERSION } from "./p2p-video-packet.mjs";
 import {
   P2P_TTL_SECONDS,
   parseP2pInvitation,
@@ -82,7 +83,7 @@ export function createP2pHostRoom({
     if (issuedAt >= room.endsAt) return clear("closed");
     const link = room.identity.createP2pInvitation({
       roomId: room.id,
-      ...(together ? { mediaVersion: 5 } : {}),
+      ...(together ? { mediaVersion: ROOM_MEDIA_VERSION } : {}),
       issuedAt,
       expiresAt: Math.min(room.endsAt, issuedAt + P2P_TTL_SECONDS),
     });

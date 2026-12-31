@@ -46,8 +46,8 @@ export function samePath(a, b) {
 }
 
 // Can wait for another observation, never authorize a send on this result.
-export function recheckingPath(stats, addresses, previous) {
-  return samePath(previous, inspectPath(stats, addresses, "in-progress"));
+export function pendingPath(stats, addresses) {
+  return inspectPath(stats, addresses, "in-progress");
 }
 
 function inspectPath(stats, addresses, requiredState) {

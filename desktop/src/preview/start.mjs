@@ -1,8 +1,12 @@
 import { app, Menu, clipboard, safeStorage, dialog } from "electron";
 import { openTogetherWindow } from "../main/together-window.mjs";
+import { configureRoomRendering } from "../main/together-rendering.mjs";
 import { createDirectSecurityStore } from "../main/direct-security-store.mjs";
 
 const check = process.argv.includes("--p2p-preview-check");
+const rendering = configureRoomRendering(app, {
+  onError: (message) => dialog.showErrorBox("Spectemus Simul", message),
+});
 let active;
 
 function menu() {
@@ -21,6 +25,7 @@ function menu() {
       {
         label: "Проверка",
         submenu: [
+          ...(rendering ? [rendering] : []),
           { label: "Скопировать диагностику", click: copy },
           { role: "close", label: "Закрыть окно" },
           { role: "quit", label: "Выйти" },

@@ -54,6 +54,7 @@ import {
   resolveSidecarPaths,
 } from "./sidecars.mjs";
 import { createShutdownCoordinator } from "./shutdown.mjs";
+import { configureRoomRendering } from "./together-rendering.mjs";
 
 let mainWindow;
 let guestEntry;
@@ -94,6 +95,9 @@ const isPrimaryInstance = acquireDesktopInstanceLock(app, (_event, argv) => {
 });
 
 if (isPrimaryInstance) {
+  const rendering = configureRoomRendering(app, {
+    onError: (message) => dialog.showErrorBox("Spectemus Simul", message),
+  });
   if (checkDesktop) {
     app.commandLine.appendSwitch("mute-audio");
     setTimeout(() => app.exit(2), 30000).unref();
@@ -143,6 +147,7 @@ if (isPrimaryInstance) {
       new MenuItem({
         label: "Дополнительно",
         submenu: [
+          ...(rendering ? [rendering] : []),
           { label: "Войти по адресу хоста…", click: showGuestWindow },
           {
             label: "Создать комнату с указанием адреса…",
