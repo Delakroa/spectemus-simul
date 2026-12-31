@@ -50,10 +50,28 @@ async function watchEncoder() {
     const state=window.encoderBench={draws:0,bytes:0,slices:0,maxSliceGapMs:0,changes:[],
       maxDrawMs:0,slowDraws:0,maxDrawGapMs:0};
     const history=window.encoderHistory=[];
+    if (${resumeHold}) {
+      // Only force the age signal in the disposable host. The actual
+      // source, recorder, buffers and playback feedback stay connected.
+      const brake=window.createSourceBrake;
+      window.createSourceBrake=(...args)=>{
+        const apply=brake(...args);
+        return (age,...rest)=>{
+          const now=performance.now();
+          const force=now<window.holdUntil;
+          const held=apply(force?3000:age,...rest);
+          if (held && force) window.heldSince??=now;
+          if (!held && window.heldSince && !window.heldMs)
+            window.heldMs=Math.round(now-window.heldSince);
+          return held;
+        };
+      };
+    }
     const captures=window.captureHistory=[];
     const ticks=window.captureTiming=[];
     let tickStart;
     const next=window.nextCaptureTime;
+    let captured=0;
     window.nextCaptureTime=(due,finished,fps,started,clock)=>{
       const late=started-due;
       const second=Math.floor((started-tickStart)/1000);
@@ -61,7 +79,10 @@ async function watchEncoder() {
         const bucket=ticks.at(-1)[second]??=[0,0,0];
         bucket[late>=1000/24?2:late>=1000/48?1:0]++;
       }
-      return next(due,finished,fps,started,clock);
+      const deadline=next(due,finished,fps,started,clock);
+      // One missing stretch of actual capture, not a delayed network packet.
+      if (${captureGap} && ++captured===11) return deadline+${captureGap};
+      return deadline;
     };
     const createQuality=window.createDirectQuality;
     window.createDirectQuality=(...args)=>{
@@ -178,6 +199,11 @@ async function watchEncoder() {
 }
 
 const profile = process.argv.includes("--load-profile");
+const resumeHold = process.argv.includes("--resume-hold");
+if (resumeHold) assert(profile && process.argv.includes("--recheck"));
+const gapOption = process.argv.find((arg) => arg.startsWith("--capture-gap="));
+const captureGap = gapOption ? Number(gapOption.split("=")[1]) : 0;
+if (gapOption) assert(profile && [350, 589].includes(captureGap));
 const competition = process.argv.includes("--competing-encoder");
 // The player clears its SourceBuffer before the bench can report a
 // failure. Keep the final events in memory in this synthetic run only.
@@ -186,6 +212,23 @@ async function watchDecoder(w, id) {
     w,
     `(()=>{
       const v=document.getElementById(${JSON.stringify(id)});
+      if (${captureGap}) {
+        const probe=window.gapProbe={frames:0,wallMs:0,mediaMs:0};
+        let last;
+        function frame(now,{mediaTime}) {
+          if (last) {
+            probe.wallMs=Math.max(probe.wallMs,Math.round(now-last.now));
+            probe.mediaMs=Math.max(probe.mediaMs,Math.round(1000*(mediaTime-last.mediaTime)));
+          }
+          last={now,mediaTime};
+          probe.frames++;
+          if(mediaTime<3) v.requestVideoFrameCallback(frame);
+          else probe.done=true;
+        }
+        // A preview frame can arrive while the initial reserve is filling.
+        // Start once, not on subsequent playing events after a decoder stall.
+        v.addEventListener("playing",()=>v.requestVideoFrameCallback(frame),{once:true});
+      }
       const events=window.decoderHistory=[];
       const sample=kind=>{
         const b=v.buffered, ranges=[];
@@ -463,7 +506,9 @@ async function smoke() {
           ? field
             ? pressure
               ? 126
-              : 100
+              : resumeHold
+                ? 260
+                : 100
             : 60
           : drift
             ? 36
@@ -1081,7 +1126,7 @@ async function smoke() {
       );
     }
     if (profile) await watchEncoder();
-    if (profile && pressure) {
+    if (profile && (pressure || captureGap || resumeHold)) {
       await watchDecoder(host, "monitorVideo");
       await watchDecoder(guest, "video");
     }
@@ -1156,6 +1201,17 @@ async function smoke() {
       await wait(400);
     }
     console.log("Host minus guest, ms:", JSON.stringify(differences));
+    if (captureGap) {
+      for (const w of [host, guest]) {
+        const gap = await run(w, "window.gapProbe");
+        console.log("Capture gap", w === host ? "host" : "guest", gap);
+        assert(gap.done && gap.frames > 30 && gap.mediaMs >= captureGap - 50);
+        assert(
+          gap.wallMs < captureGap + 550 && gap.mediaMs < captureGap + 550,
+          "clock advanced but video froze after capture gap",
+        );
+      }
+    }
     if (field) {
       const auto = JSON.parse(guest.stats.report()).screen;
       console.log("Field auto", auto);
@@ -1386,6 +1442,66 @@ async function smoke() {
           `el("streamQuality").value="${h}";el("streamQuality").dispatchEvent(new Event("change",{bubbles:true}))`,
         );
         if (h) await inspect(h);
+      }
+      if (resumeHold) {
+        await until(
+          guest,
+          "el('video').currentTime >= 35",
+          "resumed reserve",
+          45000,
+        );
+        const pre = await samplePlayers();
+        await run(host, "window.holdUntil=performance.now()+3950");
+        await wait(14000);
+        const post = await samplePlayers();
+        const held = await run(host, "window.heldMs");
+        const elapsed = ["monitor", "viewer"].map(
+          (role) => post[role].seconds - pre[role].seconds,
+        );
+        console.log(
+          "Resumed source hold ms / playback seconds / drift before and after ms",
+          held,
+          elapsed,
+          [pre, post].map((s) =>
+            Math.round((s.monitor.seconds - s.viewer.seconds) * 1000),
+          ),
+        );
+        assert(held >= 3800 && held < 4500);
+        assert(
+          elapsed.every((seconds) => seconds > 12),
+          "another refill after recovery",
+        );
+        for (const role of ["monitor", "viewer"]) {
+          assert(post[role].audio > pre[role].audio);
+        }
+        assert(Math.abs(await sample()) < 350);
+        // Run only after the normal Full HD and manual profile assertions.
+        // The extra hold consumes four seconds, not just one ACK. At 0.98x
+        // each second of missing reserve takes 50 s to earn back. Require
+        // continuous HD during refill and an actual automatic return to FHD.
+        let last = post;
+        const from = performance.now();
+        for (let n = 0; n < 32; n++) {
+          await wait(4000);
+          const current = await samplePlayers();
+          for (const role of ["monitor", "viewer"]) {
+            assert(current[role].audio > last[role].audio);
+            assert(current[role].seconds > last[role].seconds + 3);
+            assert(current[role].height >= 720);
+          }
+          assert(cadence(last, current) >= 18);
+          assert(Math.abs(await sample()) < 350);
+          last = current;
+          if (current.viewer.height === 1080 && current.monitor.height === 1080)
+            break;
+        }
+        assert(last.viewer.height === 1080 && last.monitor.height === 1080);
+        console.log(
+          "Both back in automatic Full HD, ms after probe",
+          Math.round(performance.now() - from),
+        );
+        for (const w of [host, guest])
+          assert.equal(JSON.parse(w.stats.report()).attempts, 2);
       }
     }
     if (sustain) {
