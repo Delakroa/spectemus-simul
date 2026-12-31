@@ -112,6 +112,8 @@
 - [SPS-740_DEPENDENCY_SECURITY_REFRESH.md](SPS-740_DEPENDENCY_SECURITY_REFRESH.md) —
   декабрьское обновление зависимостей, адаптация node-gyp к tar 8 и
   проверки совместимости сборки без ослабления Security Scan.
+- [SPS-777_RC4_DEPENDENCY_REFRESH.md](SPS-777_RC4_DEPENDENCY_REFRESH.md) —
+  устранение находок полного OSV перед RC4 и проверка упаковки Electron.
 - [SPS-758_DEPENDENCY_SECURITY_REFRESH.md](SPS-758_DEPENDENCY_SECURITY_REFRESH.md) —
   обновление Spring Boot, Tomcat, Vite и зависимостей сборщика Electron;
   проверка обеих веток Vite и полного сканирования до слияния.
