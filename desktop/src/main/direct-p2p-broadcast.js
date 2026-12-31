@@ -122,10 +122,13 @@ function createSourceBrake(clip, button, active, pipelined = false) {
 
 // Charge drawing and timer jitter to this frame's budget. Reset after a
 // stall instead of trying to encode a burst of missed frames.
-function nextCaptureTime(previous, now, fps) {
+function nextCaptureTime(previous, finished, fps, started = finished) {
   const period = 1000 / fps;
   const next = previous + period;
-  return next - now < period / 2 ? now + period : next;
+  // Rebase on a late tick, not on completion of an expensive draw: a
+  // 25 ms draw still fits the 41.7 ms frame budget. Always yield to IPC.
+  const due = next - started < period / 2 ? started + period : next;
+  return Math.max(due, finished + 4);
 }
 
 // Chromium on Windows can leave a fully decoded file playing at exactly
@@ -550,9 +553,9 @@ function createDirectBroadcast(api, el) {
             return;
           }
           if (r.capture) {
-            const now = performance.now();
-            due = nextCaptureTime(due, now, r.quality.profile.fps);
-            r.timer = setTimeout(tick, Math.ceil(due - now));
+            const finished = performance.now();
+            due = nextCaptureTime(due, finished, r.quality.profile.fps, now);
+            r.timer = setTimeout(tick, Math.ceil(due - finished));
             return;
           }
         } else draw(Math.min(duration, performance.now() - start));

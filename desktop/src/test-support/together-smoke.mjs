@@ -46,7 +46,8 @@ async function watchEncoder() {
   await run(
     host,
     `(()=>{
-    const state=window.encoderBench={draws:0,bytes:0,slices:0,maxSliceGapMs:0,changes:[]};
+    const state=window.encoderBench={draws:0,bytes:0,slices:0,maxSliceGapMs:0,changes:[],
+      maxDrawMs:0,slowDraws:0,maxDrawGapMs:0};
     const createQuality=window.createDirectQuality;
     window.createDirectQuality=(...args)=>{
       const q=createQuality(...args);
@@ -65,9 +66,19 @@ async function watchEncoder() {
       return q;
     };
     const draw=CanvasRenderingContext2D.prototype.drawImage;
+    let lastDraw;
     CanvasRenderingContext2D.prototype.drawImage=function(...args) {
-      if(args[0] instanceof HTMLVideoElement) state.draws++;
-      return draw.apply(this,args);
+      if(!(args[0] instanceof HTMLVideoElement)) return draw.apply(this,args);
+      const start=performance.now();
+      const result=draw.apply(this,args);
+      const duration=performance.now()-start;
+      state.draws++;
+      if(duration>=1000/48) state.slowDraws++;
+      state.maxDrawMs=Math.max(state.maxDrawMs,Math.round(duration));
+      if(lastDraw!==undefined)
+        state.maxDrawGapMs=Math.max(state.maxDrawGapMs,Math.round(start-lastDraw));
+      lastDraw=start;
+      return result;
     };
     const start=MediaRecorder.prototype.start;
     MediaRecorder.prototype.start=function(...args) {
@@ -136,6 +147,7 @@ async function samplePlayers() {
       screen.encoder={...window.encoderBench,source:source?.getVideoPlaybackQuality().totalVideoFrames,
         sourceTime:source?.currentTime};
       window.encoderBench.maxSliceGapMs = 0;
+      window.encoderBench.maxDrawMs = window.encoderBench.maxDrawGapMs = 0;
       window.encoderBench.changes = [];
     }
     return screen;
@@ -168,6 +180,9 @@ function cadence(before, after) {
         hostOutput: after.monitor.output,
         guestOutput: after.viewer.output,
         drawsPerSecond: Math.round(rate(first, last, "draws")),
+        maxDrawMs: last.maxDrawMs,
+        maxDrawGapMs: last.maxDrawGapMs,
+        drawsOverHalf24HzPeriod: last.slowDraws - first.slowDraws,
         recorderSlices: last.slices - first.slices,
         maxSliceGapMs: last.maxSliceGapMs,
         qualityChanges: last.changes,

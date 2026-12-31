@@ -44,6 +44,21 @@ test("RC4 includes render cost and timer jitter in the capture period without ca
   assert.equal(resumed, late + 1000 / 24);
   assert.equal(next(resumed, resumed + 4, 15), resumed + 1000 / 15);
 });
+test("RC4: a 25 ms draw fits a 24 Hz budget; overruns yield and never replay missed ticks", () => {
+  const next = runInNewContext(script("broadcast") + ";nextCaptureTime");
+  let due = 0;
+  for (let frame = 0; frame < 240; frame++) {
+    const start = Math.ceil(due);
+    due = next(due, start + 25, 24, start);
+    assert(due - start >= 40);
+  }
+  assert(Math.abs(due - 10000) < 0.001);
+  const late = due + 400;
+  assert.equal(next(due, late + 25, 24, late), late + 1000 / 24);
+  const overrun = next(due, due + 52, 24, due);
+  assert(overrun >= due + 56);
+  assert.equal(next(overrun, overrun + 5, 24, overrun), overrun + 1000 / 24);
+});
 test("RC4: initial playout budgets the return trip once, without a seek", () => {
   const delay = runInNewContext(script("player") + ";directStartDelay");
   assert.equal(delay(), 200);
