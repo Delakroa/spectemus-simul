@@ -214,7 +214,12 @@ function createDirectQuality(video, full = false, monitor) {
       poor = 0;
       return;
     }
-    if (++poor < 2) return;
+    // HD -> 360p also caps the encoder at 15 fps. The monitor is playing
+    // older frames; don't turn a brief dip into a long cadence reduction.
+    // Keep the immediate pressure paths for network and recorder stalls.
+    const bufferedHD =
+      level === 2 && fps > 0 && monitor.buffered && hasReserve(3);
+    if (++poor < (bufferedHD ? 4 : 2)) return;
     backOffEncoder(now);
   }
   function hasReserve(seconds) {

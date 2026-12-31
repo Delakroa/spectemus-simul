@@ -582,6 +582,30 @@ test("RC4: hidden source counters can stall; only smooth output earns a step up"
   assert.equal(seconds(8, 8, 0), 720);
   assert.equal(seconds(10, 23, 0), 1080);
 });
+test("RC4: a brief HD output dip with a full buffer must not force 15 fps", () => {
+  for (const [reserve, fps, afterTwo] of [
+    [6, 14, 720],
+    [2, 14, 360],
+    [6, 0, 360],
+  ]) {
+    const { q, monitor, seconds } = monitored();
+    assert(q.choose(720));
+    assert(q.choose(0));
+    monitor.videoHeight = 720;
+    monitor.buffered = {
+      length: 1,
+      start: () => 0,
+      end: () => monitor.currentTime + reserve,
+    };
+    assert.equal(seconds(3, 23), 720);
+    assert.equal(seconds(2, fps), afterTwo);
+    if (afterTwo === 720) {
+      assert.equal(seconds(2, 23), 720);
+      assert.equal(seconds(3, 14), 720);
+      assert.equal(seconds(1, 14), 360);
+    }
+  }
+});
 test("RC4: a starving encoder backs off despite fast ACKs and recovers only after stable playback", () => {
   const { seconds, monitor } = monitored();
   assert.equal(seconds(1, 4), 1080);

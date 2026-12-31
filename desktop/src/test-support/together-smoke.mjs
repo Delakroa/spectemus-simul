@@ -46,7 +46,24 @@ async function watchEncoder() {
   await run(
     host,
     `(()=>{
-    const state=window.encoderBench={draws:0,bytes:0,slices:0,maxSliceGapMs:0};
+    const state=window.encoderBench={draws:0,bytes:0,slices:0,maxSliceGapMs:0,changes:[]};
+    const createQuality=window.createDirectQuality;
+    window.createDirectQuality=(...args)=>{
+      const q=createQuality(...args);
+      for (const key of ["choose","capture","observe","stalled","sample","produced"]) {
+        const call=q[key];
+        q[key]=(...params)=>{
+          const before=q.profile.height;
+          const result=call(...params);
+          if (before!==q.profile.height) {
+            if(state.changes.length>=16) state.changes.shift();
+            state.changes.push([key,before,q.profile.height]);
+          }
+          return result;
+        };
+      }
+      return q;
+    };
     const draw=CanvasRenderingContext2D.prototype.drawImage;
     CanvasRenderingContext2D.prototype.drawImage=function(...args) {
       if(args[0] instanceof HTMLVideoElement) state.draws++;
@@ -119,6 +136,7 @@ async function samplePlayers() {
       screen.encoder={...window.encoderBench,source:source?.getVideoPlaybackQuality().totalVideoFrames,
         sourceTime:source?.currentTime};
       window.encoderBench.maxSliceGapMs = 0;
+      window.encoderBench.changes = [];
     }
     return screen;
   })()`,
@@ -152,6 +170,7 @@ function cadence(before, after) {
         drawsPerSecond: Math.round(rate(first, last, "draws")),
         recorderSlices: last.slices - first.slices,
         maxSliceGapMs: last.maxSliceGapMs,
+        qualityChanges: last.changes,
         recorderKbps: Math.round((rate(first, last, "bytes") * 8) / 1000),
         hostFps: +local.toFixed(2),
         guestFps: +remote.toFixed(2),
