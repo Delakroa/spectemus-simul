@@ -85,7 +85,9 @@ function createDirectBuffer(movie = false, resumed = false) {
   // 0.7.2 startup reserve. Leave headroom below the hard MSE ceiling.
   // Only the first movie after re-admission gets a short start. The
   // depleted-reserve policy rebuilds the cushion; starvation still refills.
-  let target = movie ? (resumed ? 2.4 : 5.8) : 1.65;
+  // Leave the 3 s upgrade guard plus one recorder slice. Both players
+  // must use the same target even if one decoder reports metadata later.
+  let target = movie ? (resumed ? 3.5 : 5.8) : 1.65;
   let catchUp = false,
     draining = false;
   let lowSince,
@@ -129,7 +131,7 @@ function createDirectBuffer(movie = false, resumed = false) {
       target = reserve;
     }
     if (ahead >= target) {
-      if (movie && resumed && target > 0 && target < 3) rebuilding = true;
+      if (movie && resumed && target > 0 && target < reserve) rebuilding = true;
       target = 0;
     }
     catchUp = !end && ahead > (catchUp ? reserve : reserve + 1.2);

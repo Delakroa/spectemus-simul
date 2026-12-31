@@ -44,6 +44,40 @@ test("RC4 includes render cost and timer jitter in the capture period without ca
   assert.equal(resumed, late + 1000 / 24);
   assert.equal(next(resumed, resumed + 4, 15), resumed + 1000 / 15);
 });
+test("RC4: partial timer delays do not discard a second half-period", () => {
+  const next = runInNewContext(script("broadcast") + ";nextCaptureTime");
+  const period = 1000 / 24;
+  for (const jitter of [
+    [27],
+    [0, 27],
+    [0, 37, 0],
+    [0, 0, 37, 5, 0, 6, 36, 0, 0, 0, 32],
+  ]) {
+    const clock = {};
+    const distinct = Array.from({ length: 4 }, () => new Set());
+    let due = 0;
+    for (let frame = 0; frame < 240; frame++) {
+      const start = Math.ceil(due) + jitter[frame % jitter.length];
+      distinct.forEach((seen, i) =>
+        seen.add(Math.floor(start / period + i / 4)),
+      );
+      due = next(due, start + 6, 24, start, clock);
+      assert(due - start >= period / 2 - 0.001);
+    }
+    const fps = 240000 / due;
+    assert(fps <= 24);
+    for (const seen of distinct) {
+      const unique = (seen.size * 1000) / due;
+      assert(unique >= (jitter.length <= 2 ? 19 : 18), String(unique));
+    }
+  }
+  // A full missed tick still resets the schedule instead of chasing it.
+  const clock = {};
+  next(0, 33, 24, 27, clock);
+  assert.equal(next(0, period + 6, 24, period, clock), period * 2);
+  assert.equal(next(0, 33, 24, 27, clock), 27 + period);
+  assert.equal(next(0, 6, 15, 0, clock), 1000 / 15);
+});
 test("RC4: a 25 ms draw fits a 24 Hz budget; overruns yield and never replay missed ticks", () => {
   const next = runInNewContext(script("broadcast") + ";nextCaptureTime");
   let due = 0;
@@ -105,7 +139,7 @@ test("RC4: draining an early sealed gap preserves the reserve for the next range
   };
   for (const [mode, goal] of [
     ["initial", 5.8],
-    ["resume", 2.4],
+    ["resume", 3.5],
     ["refill", 7.8],
   ]) {
     const policy = createDirectBuffer(true, mode === "resume");
@@ -1157,14 +1191,24 @@ test("room: preload before playback and refill without waiting at the end", () =
 });
 test("RC4 restarts a movie sooner and rebuilds, but never shortens a starvation refill", () => {
   const resumed = createDirectBuffer(true, true);
-  assert.equal(resumed(0.8).target, 2.4);
-  assert.equal(resumed(2.4).target, 0);
-  assert.equal(resumed(3.2).rate, 0.98);
+  assert.equal(resumed(0.8).target, 3.5);
+  assert.equal(resumed(2.4).target, 3.5);
+  assert.equal(resumed(3.5).target, 0);
+  assert.equal(resumed(3.5).rate, 0.98);
   assert.equal(resumed(5).rate, 1);
   assert.equal(resumed(0.1).target, 7.8);
   assert.equal(resumed(2.8).target, 7.8);
   assert.equal(resumed(0.5, true).target, 0);
   assert.equal(createDirectBuffer(false, true)(0.5).target, 1.65);
+});
+test("RC4: resume leaves one recorder slice above the quality guard, but drains a short tail", () => {
+  const resume = createDirectBuffer(true, true);
+  assert.equal(resume(3.49).target, 3.5);
+  assert.equal(resume(3.5).target, 0);
+  assert.equal(resume(3.5 - 0.45).target, 0);
+  const tail = createDirectBuffer(true, true);
+  assert.equal(tail(3.15).target, 3.5);
+  assert.deepEqual({ ...tail(3.15, true) }, { target: 0, rate: 1 });
 });
 test("RC4 rebuilds a depleted movie reserve without reacting to jitter or overriding EOF", () => {
   let now = 0;
@@ -1523,6 +1567,10 @@ test("early unmute respects buffering, late play failures cannot replace a new s
   player.authorize("rejoined");
   buffered = 2.6;
   await onPart("rejoined", 0, Uint8Array.of(1), false);
+  t.mock.timers.tick(200);
+  assert.equal(pending.length, 1);
+  buffered = 3.5;
+  video.dispatchEvent(new Event("resize"));
   t.mock.timers.tick(200);
   assert.equal(pending.length, 2);
   assert.equal(video.playbackRate, 0.98);

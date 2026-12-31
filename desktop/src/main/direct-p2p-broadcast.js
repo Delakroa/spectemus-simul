@@ -122,12 +122,32 @@ function createSourceBrake(clip, button, active, pipelined = false) {
 
 // Charge drawing and timer jitter to this frame's budget. Reset after a
 // stall instead of trying to encode a burst of missed frames.
-function nextCaptureTime(previous, finished, fps, started = finished) {
+function nextCaptureTime(
+  previous,
+  finished,
+  fps,
+  started = finished,
+  clock = {},
+) {
   const period = 1000 / fps;
-  const next = previous + period;
-  // Rebase on a late tick, not on completion of an expensive draw: a
-  // 25 ms draw still fits the 41.7 ms frame budget. Always yield to IPC.
-  const due = next - started < period / 2 ? started + period : next;
+  const late = started - previous;
+  const quarter = period / 4;
+  const carry = clock.fps === fps ? clock.carry : 0;
+  const recent = clock.fps === fps ? clock.recent : 0;
+  clock.fps = fps;
+  clock.carry = 0;
+  // Don't chase an isolated spike. Recover a large partial delay only
+  // if another slow wake-up occurred in the preceding two intervals.
+  // Spread the correction across two ticks to avoid sampling the same
+  // source frame twice on alternating delays. Never repay a missed tick.
+  clock.recent =
+    late >= period ? 0 : late > quarter ? 2 : Math.max(0, recent - 1);
+  let due = started + period;
+  if (late < period && (late <= period / 2 || recent > 0)) {
+    due -= Math.min(late, quarter) + carry;
+    clock.carry = Math.min(quarter, Math.max(0, late - quarter));
+  }
+  // Include draw cost in the frame budget, but always yield to IPC.
   return Math.max(due, finished + 4);
 }
 
@@ -518,6 +538,7 @@ function createDirectBroadcast(api, el) {
           signal: r.events.signal,
         });
       let due = start + frameMs;
+      const clock = {};
       function tick() {
         if (run !== r || r.finished) return;
         if (clip) {
@@ -551,13 +572,20 @@ function createDirectBroadcast(api, el) {
           r.capture?.requestFrame();
           drawVideo(clip.video, r.quality.profile);
           if (held) {
+            clock.fps = undefined;
             due = performance.now() + 200;
             r.timer = setTimeout(tick, 200);
             return;
           }
           if (r.capture) {
             const finished = performance.now();
-            due = nextCaptureTime(due, finished, r.quality.profile.fps, now);
+            due = nextCaptureTime(
+              due,
+              finished,
+              r.quality.profile.fps,
+              now,
+              clock,
+            );
             r.timer = setTimeout(tick, Math.ceil(due - finished));
             return;
           }

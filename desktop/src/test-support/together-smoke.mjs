@@ -51,12 +51,26 @@ async function watchEncoder() {
       maxDrawMs:0,slowDraws:0,maxDrawGapMs:0};
     const history=window.encoderHistory=[];
     const captures=window.captureHistory=[];
+    const ticks=window.captureTiming=[];
+    let tickStart;
+    const next=window.nextCaptureTime;
+    window.nextCaptureTime=(due,finished,fps,started,clock)=>{
+      const late=started-due;
+      const second=Math.floor((started-tickStart)/1000);
+      if(fps===24 && second>=0 && second<900) {
+        const bucket=ticks.at(-1)[second]??=[0,0,0];
+        bucket[late>=1000/24?2:late>=1000/48?1:0]++;
+      }
+      return next(due,finished,fps,started,clock);
+    };
     const createQuality=window.createDirectQuality;
     window.createDirectQuality=(...args)=>{
       const q=createQuality(...args);
       const count=window.localVideoCounter();
       state.muxed=0;
       const start=performance.now();
+      tickStart=start;
+      ticks.push([]);
       const record=(method,profile)=>{
         if(history.length>=128) history.shift();
         history.push([Math.round(performance.now()-start),method,profile,
@@ -1640,7 +1654,7 @@ void (async () => {
       const history = await Promise.race([
         run(
           host,
-          "({changes:window.encoderHistory,capturedPerSecond:window.captureHistory})",
+          "({changes:window.encoderHistory,capturedPerSecond:window.captureHistory,ticks24NormalHalfLateMissed:window.captureTiming})",
         ).catch(() => null),
         wait(1000, null, { ref: false }),
       ]);
