@@ -636,7 +636,7 @@ test("RC4: sparse encoded video on a manual restart uses the same guarded recove
   }
 });
 
-function monitored() {
+function monitored(cores) {
   let t = 0,
     input = 0,
     output = 0,
@@ -656,6 +656,7 @@ function monitored() {
     }),
   };
   const q = runInNewContext(script("quality") + ";createDirectQuality", {
+    navigator: { hardwareConcurrency: cores },
     performance: { now: () => t },
   })(source, true, monitor);
   assert(q.choose(1080));
@@ -816,6 +817,33 @@ test("RC4: Auto keeps Full HD through late receipts while the acknowledged range
       assert.equal(q.profile.height, 1080);
       t += 450;
     }
+  }
+});
+test("RC4: Auto protects HD during the Windows startup backlog only with playable reserve", () => {
+  for (const mode of ["normal", "low", "severe", "paused", "gap", "manual"]) {
+    const { q, monitor } = monitored();
+    assert(q.choose(720));
+    if (mode !== "manual") assert(q.choose(0));
+    monitor.videoHeight = 720;
+    monitor.currentTime = 1;
+    monitor.paused = mode === "paused";
+    // Queue, delivery and reserve from PAIRW7F. Slice spacing is modelled.
+    const samples = [
+      [335, 1936, 5860],
+      [459, 1610, 6039],
+      [574, 1531, 6025],
+    ];
+    for (const [i, [delay, ack, reserve]] of samples.entries()) {
+      const capturedAt = i * 480;
+      const sentAt = capturedAt + (mode === "severe" && i === 2 ? 1350 : delay);
+      monitor.buffered = {
+        length: 1,
+        start: () => (mode === "gap" ? 2 : 0),
+        end: () => 1 + (mode === "low" && i === 2 ? 2.99 : reserve / 1000),
+      };
+      q.sample({ capturedAt, sentAt, now: sentAt + ack, size: 150000 });
+    }
+    assert.equal(q.profile.height, mode === "normal" ? 720 : 360, mode);
   }
 });
 test("RC4: Windows gradual ACK recovery keeps Auto in Full HD with over four seconds of video", () => {
@@ -991,6 +1019,57 @@ test("RC4: Auto sheds sustained late Full HD captures, not a single jittery wind
   q.capture(t, false);
   assert.equal(window(68, 7), 1080);
   assert.equal(window(70, 7), 1080);
+});
+test("RC4: Full HD leaves CPU headroom only after a strained HD capture on small hosts", () => {
+  function run(cores, count, late) {
+    let t = 0;
+    const q = runInNewContext(script("quality") + ";createDirectQuality", {
+      navigator: { hardwareConcurrency: cores },
+      performance: { now: () => t },
+    })({ videoWidth: 1920, videoHeight: 1080, readyState: 4 }, true);
+    for (let i = 0; i <= count; i++) {
+      t = (3000 * i) / count;
+      q.capture(t, false, i <= late ? 25 : 0);
+    }
+    assert.equal(q.profile.fps, 24);
+    q.choose(1080);
+    const rate = q.profile.fps;
+    q.choose(0);
+    for (let i = 0; i < 10 * rate; i++)
+      q.capture(3000 + (1000 * i) / rate, false);
+    assert.equal(q.profile.height, 1080);
+    return rate;
+  }
+  assert.equal(run(3, 66, 10), 22);
+  assert.equal(run(4, 70, 6), 22);
+  assert.equal(run(8, 66, 10), 24);
+  assert.equal(run(undefined, 66, 10), 24);
+  assert.equal(run(3, 72, 10), 24);
+  assert.equal(run(3, 68, 0), 24);
+});
+test("RC4: the lower capture rate does not excuse dropped frames at the decoder", () => {
+  for (const manual of [true, false]) {
+    for (const [sourceFps, drops, expected] of [
+      [24, 5, 720],
+      [24, 4, 1080],
+      [20, 5, 1080],
+    ]) {
+      const { q, source, seconds, monitor } = monitored(4);
+      source.readyState = 4;
+      monitor.buffered = {
+        length: 1,
+        start: () => 0,
+        end: () => monitor.currentTime + 5,
+      };
+      assert(q.choose(720));
+      for (let i = 0; i <= 70; i++)
+        q.capture((3000 * i) / 70, false, i > 0 && i <= 6 ? 25 : 0);
+      assert(q.choose(1080));
+      if (!manual) assert(q.choose(0));
+      assert.equal(q.profile.fps, 22);
+      assert.equal(seconds(4, 22, sourceFps, drops), expected);
+    }
+  }
 });
 test("RC4: sustained slow capture at 720p cannot keep pushing Auto back to 1080p", () => {
   let t = 0.1;

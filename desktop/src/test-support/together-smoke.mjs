@@ -74,7 +74,7 @@ async function watchEncoder() {
       const record=(method,profile)=>{
         if(history.length>=128) history.shift();
         history.push([Math.round(performance.now()-start),method,profile,
-          Number(document.getElementById("streamQuality").value)]);
+          Number(document.getElementById("streamQuality").value),q.profile.fps]);
       };
       record("start",q.profile.height);
       for (const key of ["choose","capture","observe","stalled","sample","produced","recorded"]) {
@@ -1667,7 +1667,7 @@ void (async () => {
       const history = await Promise.race([
         run(
           host,
-          "({changes:window.encoderHistory,capturedPerSecond:window.captureHistory,ticks24NormalHalfLateMissed:window.captureTiming})",
+          "({cores:navigator.hardwareConcurrency,changes:window.encoderHistory,capturedPerSecond:window.captureHistory,ticks24NormalHalfLateMissed:window.captureTiming})",
         ).catch(() => null),
         wait(1000, null, { ref: false }),
       ]);

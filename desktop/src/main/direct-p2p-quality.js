@@ -92,6 +92,8 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     (p) => video.videoWidth >= p.width && video.videoHeight >= p.height,
   );
   const max = Math.max(0, ceiling);
+  const cores = globalThis.navigator?.hardwareConcurrency;
+  const smallHost = Number.isInteger(cores) && cores > 0 && cores <= 4;
   const recent = [];
   let encoded = 0;
   let level = Math.min(full ? 2 : 1, max);
@@ -162,7 +164,8 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
       return;
     }
     draws++;
-    if (lateness >= 1000 / 48) lateDraws++;
+    const target = profiles[level].fps;
+    if (lateness >= 500 / target) lateDraws++;
     const elapsed = now - drawStart;
     if (elapsed < 3000) return;
     // Measure at 720p as well. A fast ACK cannot earn another upgrade
@@ -182,14 +185,20 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
       steadyWindows = fps >= 23.5 ? steadyWindows + 1 : 0;
       captureReady = steadyWindows >= (manual ? 2 : 3);
     } else captureReady = fps >= (manual ? 21 : 23);
-    // At 24 Hz, repeated half-frame delays can consume the margin even
+    // Repeated half-frame delays can consume the margin even
     // while the average is still acceptable. Require both a shortfall
     // and at least two such delays per second for two full windows.
-    const tight = !manual && level === 3 && fps < 23.5 && lateDraws >= 6;
-    if (level === 3 && (fps < (manual ? 20 : 22.5) || (tight && strained))) {
+    const tight = fps < target - 0.5 && lateDraws >= 6;
+    // Leave two frames/s for decoding and presentation on a constrained
+    // host only if even the HD warmup misses its budget. Per movie only.
+    if (level === 2 && tight && smallHost) profiles[3].fps = 22;
+    if (
+      level === 3 &&
+      (fps < (manual ? 20 : target - 1.5) || (!manual && tight && strained))
+    ) {
       backOffEncoder(now);
     } else {
-      strained = tight;
+      strained = level === 3 && tight;
       drawStart = now;
       draws = lateDraws = 0;
     }
@@ -405,7 +414,9 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
       return;
     }
     const fps = (baseline.output - last.output) / (baseline.time - last.time);
-    const target = profiles[level].fps;
+    // Leaving headroom at capture must not relax the player's 18 fps
+    // floor for 24 fps sources. Slower source material still sets its own ceiling.
+    const target = level === 3 ? 24 : profiles[level].fps;
     // Hidden Windows sources may report no new frames even while the
     // acknowledged player is advancing at full cadence. Inconclusive input
     // can confirm smooth output, never diagnose a starved encoder.
@@ -562,8 +573,7 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
         // Retain the slow count and react as soon as the cushion drains.
         if (
           slow >= 3 &&
-          (queued >= 1350 ||
-            (!(level === 3 && autoReserve()) && !manualReserve(now)))
+          (queued >= 1350 || (!autoReserve() && !manualReserve(now)))
         ) {
           if (lowerForNetwork(now)) reset();
           else clean = since = 0;
