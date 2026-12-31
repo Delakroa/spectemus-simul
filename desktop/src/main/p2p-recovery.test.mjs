@@ -416,6 +416,22 @@ test("the original approved path is still valid when restored before confirmatio
   b.admit();
 });
 
+test("a playing room retries once at 250 ms, then keeps the existing backoff", async (t) => {
+  const b = await setup(t, true, true);
+  assert(!b.pair()[0].config.resuming);
+  b.admit(true);
+  await b.send(0, 1);
+  b.drop();
+  for (const wait of [250, 1500, 3000]) {
+    const count = b.wires.host.length;
+    b.advance(wait - 1);
+    assert.equal(b.wires.host.length, count);
+    b.advance(1);
+    assert.equal(b.wires.host.length, count + 1);
+    assert.equal(b.pair()[0].config.resuming, true);
+    b.pair()[0].onClose("DENIED");
+  }
+});
 test("a receipt without displayed video does not restart the continuous retry budget", async (t) => {
   const b = await setup(t, true, true);
   b.admit(true);

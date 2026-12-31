@@ -9,6 +9,51 @@ function script(name) {
     "utf8",
   );
 }
+test("RC4: only a stable, playing source at exact EOF starts the missing-ended grace period", () => {
+  const atEnd = runInNewContext(script("broadcast") + ";sourceAtEnd");
+  const video = { currentTime: 60, duration: 60, readyState: 4, ended: false };
+  const start = atEnd({ video }, 100);
+  assert.equal(start, 100);
+  assert.equal(atEnd({ video }, 750, start), start);
+  for (const change of [
+    { currentTime: 59.999 },
+    { paused: true },
+    { seeking: true },
+    { readyState: 1 },
+    { duration: 0, currentTime: 0 },
+    { duration: Infinity, currentTime: Infinity },
+  ]) {
+    assert.equal(
+      atEnd({ video: { ...video, ...change } }, 720, start),
+      undefined,
+    );
+  }
+  assert.equal(atEnd({ video, pauseRequested: true }, 850, start), undefined);
+});
+test("RC4 includes render cost and timer jitter in the capture period without catch-up bursts", () => {
+  const next = runInNewContext(script("broadcast") + ";nextCaptureTime");
+  let due = 0;
+  for (let frame = 0; frame < 240; frame++) {
+    const now = Math.ceil(due) + 4 + (frame % 3);
+    due = next(due, now, 24);
+    assert(due - now >= 1000 / 48);
+  }
+  assert(Math.abs(due - 10000) < 0.001);
+  const late = due + 400;
+  const resumed = next(due, late, 24);
+  assert.equal(resumed, late + 1000 / 24);
+  assert.equal(next(resumed, resumed + 4, 15), resumed + 1000 / 15);
+});
+test("RC4: initial playout budgets the return trip once, without a seek", () => {
+  const delay = runInNewContext(script("player") + ";directStartDelay");
+  assert.equal(delay(), 200);
+  for (const ms of [0, 10, 304, 308, 475, 563, 706]) {
+    const skew = ms / 2 + delay(ms) - delay();
+    assert(skew >= 0 && skew <= 153);
+  }
+  assert.equal(delay(5000), 0);
+  assert.equal(delay(NaN), delay());
+});
 test("RC4: drain before a sealed hole at startup and on refill, without counting future ranges", () => {
   const gap = runInNewContext(script("player") + ";directGap");
   for (const [position, end] of [
@@ -32,6 +77,52 @@ test("RC4: drain before a sealed hole at startup and on refill, without counting
       undefined,
     );
   }
+});
+test("RC4: drain a short middle range before backpressure blocks the next append", async () => {
+  const buffered = {
+    length: 3,
+    start: (i) => [0, 4.1, 4.6][i],
+    end: (i) => [4, 4.5, 8.6][i],
+  };
+  const video = { buffered, currentTime: 0 };
+  let now = 0;
+  const { directGap, createDirectBuffer, waitForPlaybackRoom } =
+    runInNewContext(
+      script("player") +
+        ";({directGap, createDirectBuffer, waitForPlaybackRoom})",
+      {
+        performance: { now: () => now },
+        setTimeout(fn, ms) {
+          now += ms;
+          if (!video.paused) video.currentTime = now / 1000;
+          fn();
+        },
+      },
+    );
+  const gap = (pos, b = buffered) => directGap(b, pos, false, true);
+  const policy = createDirectBuffer(true);
+  video.paused = policy(4, gap(0) === "drain").target > 0;
+  await waitForPlaybackRoom(video, new AbortController().signal);
+  assert(video.currentTime > 0);
+  assert.equal(gap(4), 4.1 + 0.001);
+  assert.equal(gap(4.101), "drain");
+  assert.equal(gap(4.5), 4.6 + 0.001);
+  assert.equal(gap(4, { ...buffered, length: 2 }), undefined);
+  const longHole = {
+    length: 3,
+    start: (i) => [0, 4.8, 5.3][i],
+    end: (i) => [4, 5.2, 8.6][i],
+  };
+  assert.equal(gap(4, longHole), undefined);
+  const offset = (start) => ({
+    length: 1,
+    start: () => start,
+    end: () => 8.55,
+  });
+  assert.equal(gap(0, offset(0.12)), 0.12);
+  assert.equal(gap(0, offset(0.76)), undefined);
+  assert.equal(gap(0.1, offset(0.25)), undefined);
+  assert.equal(directGap(offset(0.12), 0, false, false), undefined);
 });
 test("RC3: drain a short sealed hole without counting a later buffer or skipping a long gap", () => {
   const gap = runInNewContext(script("player") + ";directGap");
@@ -76,6 +167,121 @@ function sender(width = 1920, height = 1080) {
   return { quality, send, video };
 }
 
+test("RC4: physical pair ACK jitter is not credit starvation; a blocked window still backs off", () => {
+  let t = 0;
+  const q = runInNewContext(script("quality") + ";createDirectQuality", {
+    performance: { now: () => t },
+  })({ videoWidth: 1920, videoHeight: 1080 }, true);
+  for (const ms of [
+    1445, 1454, 1753, 1612, 1399, 1060, 780, 740, 1163, 1061, 960, 1024, 958,
+    985, 960, 972,
+  ]) {
+    assert(!q.stalled(t, t + ms, false));
+    q.sample({ sentAt: t + 1, capturedAt: t, now: t + ms, size: 141000 });
+    t += 460;
+  }
+  assert.equal(q.profile.height, 1080);
+  assert(q.stalled(t, t + 1382, true));
+  assert.equal(q.profile.height, 720);
+  t += 2000;
+  assert(q.stalled(t, t + 2250, false));
+  assert.equal(q.profile.height, 360);
+});
+test("RC4 lets HD take effect once, without trusting a gap or ignoring starvation", () => {
+  for (const mode of ["drain", "gap", "empty", "hard", "expired"]) {
+    let t = 0;
+    const monitor = {
+      currentTime: 100,
+      readyState: 4,
+      buffered: {
+        length: 1,
+        start: () => (mode === "gap" ? 101 : 92),
+        end: () => (mode === "empty" ? 102 : 104.15),
+      },
+    };
+    const q = runInNewContext(script("quality") + ";createDirectQuality", {
+      performance: { now: () => t },
+    })({ videoWidth: 1920, videoHeight: 1080 }, true, monitor);
+    q.choose(1080);
+    t = 1400;
+    assert(q.stalled(0, t, true));
+    assert.equal(q.profile.height, 720);
+    if (mode === "hard") {
+      assert(q.stalled(t, t + 2200, true));
+    } else {
+      if (mode === "expired") t += 5800;
+      for (let i = 0; i < 3; i++) {
+        const capturedAt = t;
+        t += 480;
+        q.sample({ capturedAt, sentAt: capturedAt + 300, now: t });
+      }
+    }
+    assert.equal(q.profile.height, mode === "drain" ? 720 : 360, mode);
+  }
+});
+test("RC4: a clean queue does not warrant Full HD before the playable reserve recovers", () => {
+  let t = 0,
+    ahead = 2.4,
+    gap = false;
+  const monitor = {
+    currentTime: 100,
+    readyState: 4,
+    buffered: {
+      length: 1,
+      start: () => (gap ? 101 : 90),
+      end: () => 100 + ahead,
+    },
+  };
+  const q = runInNewContext(script("quality") + ";createDirectQuality", {
+    performance: { now: () => t },
+  })({ videoWidth: 1920, videoHeight: 1080 }, true, monitor);
+  const send = (count) => {
+    for (let i = 0; i < count; i++) {
+      q.sample({ capturedAt: t, sentAt: t, now: t + 200, size: 125000 });
+      t += 500;
+    }
+    return q.profile.height;
+  };
+  assert.equal(send(15), 720);
+  ahead = 5;
+  gap = true;
+  assert.equal(send(15), 720);
+  gap = false;
+  assert.equal(send(11), 720);
+  assert.equal(send(1), 1080);
+  ahead = 0.6;
+  assert(q.choose(360));
+  assert(q.choose(0));
+  assert.equal(send(15), 360);
+  ahead = 2.4;
+  assert.equal(send(12), 720);
+  assert(q.choose(1080));
+  assert.equal(q.profile.height, 1080);
+});
+test("RC4: a slowly draining pipeline is not a series of independent stalls", () => {
+  let t = 0;
+  const q = runInNewContext(script("quality") + ";createDirectQuality", {
+    performance: { now: () => t },
+  })({ videoWidth: 1920, videoHeight: 1080 }, true);
+  assert(q.choose(1080));
+  for (const [credit, age] of [
+    [1, 2625],
+    [1, 2620],
+    [1, 2621],
+    [1, 2978],
+    [502, 3372],
+    [452, 3089],
+    [220, 2807],
+    [196, 2650],
+  ]) {
+    assert(!q.stalled(t, t + age, true, t + age - 240));
+    q.sample({ sentAt: t + credit, capturedAt: t, now: t + age, size: 119000 });
+    t += 460;
+  }
+  assert.equal(q.profile.height, 1080);
+  assert(q.stalled(t, t + 3000, true, t + 1200));
+  assert.equal(q.profile.height, 720);
+});
 test("room: manual HD never invents source pixels; auto climbs, falls, and recovers", () => {
   let t = 0;
   const make = runInNewContext(script("quality") + ";createDirectQuality", {
@@ -92,7 +298,7 @@ test("room: manual HD never invents source pixels; auto climbs, falls, and recov
   assert.equal(q.profile.height, 1080);
   assert(!q.stalled(t, t + 706));
   assert.equal(q.profile.height, 1080);
-  assert(q.stalled(t, t + 1350));
+  assert(q.stalled(t, t + 1350, true));
   assert.equal(q.profile.height, 720);
   assert(q.choose(360));
   happy();
@@ -175,6 +381,94 @@ function monitored() {
   return { q, source, monitor, seconds };
 }
 
+test("RC4: a late recorder can exhaust the reserve before the next ACK", () => {
+  const { q, source, monitor } = monitored();
+  let reserve = 5.2;
+  monitor.buffered = {
+    length: 1,
+    start: () => 0,
+    end: () => monitor.currentTime + reserve,
+  };
+  q.produced(95000, 50);
+  q.observe(1500);
+  assert.equal(q.profile.height, 1080);
+  reserve = 3.9;
+  source.seeking = true;
+  q.observe(1600);
+  source.seeking = false;
+  q.produced(96000, 1700);
+  q.observe(3000);
+  assert.equal(q.profile.height, 1080);
+  q.observe(3100);
+  assert.equal(q.profile.height, 720);
+  q.observe(7100);
+  assert.equal(q.profile.height, 720);
+});
+test("RC4: waiting for fresh recorder data is independent of old held frames", () => {
+  for (const fresh of [true, false]) {
+    let t = 0;
+    const source = { videoWidth: 1920, videoHeight: 1080 };
+    const monitor = {
+      videoHeight: 1080,
+      readyState: 4,
+      currentTime: 9,
+      buffered: { length: 1, start: () => 0, end: () => 13 },
+    };
+    const q = runInNewContext(script("quality") + ";createDirectQuality", {
+      performance: { now: () => t },
+    })(source, true, monitor);
+    q.choose(1080);
+    q.produced(95000, 50);
+    q.observe(100, true);
+    q.observe(550, true);
+    t = 800;
+    q.reset(); // playing after a hold or seek
+    if (fresh) q.produced(96000, 910);
+    q.observe(2100);
+    assert.equal(q.profile.height, 1080);
+    q.observe(2300);
+    assert.equal(q.profile.height, 720);
+  }
+});
+test("RC4: a sustained network brake while draining the monitor reduces Full HD only once", () => {
+  const { q, source, monitor } = monitored();
+  let reserve = 4.12;
+  monitor.buffered = {
+    length: 1,
+    start: () => 0,
+    end: () => monitor.currentTime + reserve,
+  };
+  source.paused = true;
+  q.observe(0, true);
+  q.observe(1200, true);
+  assert.equal(q.profile.height, 1080);
+  reserve = 2.46;
+  q.observe(1400, false);
+  q.observe(4000, false); // user pause
+  assert.equal(q.profile.height, 1080);
+  q.observe(5000, true);
+  q.observe(5400, true);
+  assert.equal(q.profile.height, 1080);
+  q.observe(6000, true);
+  assert.equal(q.profile.height, 720);
+  q.observe(8670, true);
+  assert.equal(q.profile.height, 720);
+});
+test("RC4: held frames reach the monitor later, not a second encoder failure", () => {
+  const { q, seconds } = monitored();
+  q.observe(0, true);
+  assert.equal(seconds(6, 24), 1080);
+  assert.equal(seconds(3, 5), 1080);
+  assert.equal(seconds(2, 5), 720);
+});
+test("RC4: hidden source counters can stall; only smooth output earns a step up", () => {
+  const { q, monitor, seconds } = monitored();
+  assert(q.choose(720));
+  assert(q.choose(0));
+  monitor.videoHeight = 720;
+  assert.equal(seconds(8, 8, 0), 720);
+  assert.equal(seconds(10, 23, 0), 1080);
+});
 test("RC4: a starving encoder backs off despite fast ACKs and recovers only after stable playback", () => {
   const { seconds, monitor } = monitored();
   assert.equal(seconds(1, 4), 1080);
@@ -287,6 +581,45 @@ test("room: preload before playback and refill without waiting at the end", () =
   assert.equal(next(5.9, false).target, 7.8);
   assert.equal(next(0.4, true).target, 0);
 });
+test("RC4 restarts a movie sooner and rebuilds, but never shortens a starvation refill", () => {
+  const resumed = createDirectBuffer(true, true);
+  assert.equal(resumed(0.8).target, 2.4);
+  assert.equal(resumed(2.4).target, 0);
+  assert.equal(resumed(3.2).rate, 0.98);
+  assert.equal(resumed(5).rate, 1);
+  assert.equal(resumed(0.1).target, 7.8);
+  assert.equal(resumed(2.8).target, 7.8);
+  assert.equal(resumed(0.5, true).target, 0);
+  assert.equal(createDirectBuffer(false, true)(0.5).target, 1.65);
+});
+test("RC4 rebuilds a depleted movie reserve without reacting to jitter or overriding EOF", () => {
+  let now = 0;
+  const [next, rate] = runInNewContext(
+    script("player") + ";[createDirectBuffer(true),directPlayoutRate]",
+    { performance: { now: () => now } },
+  );
+  assert.equal(next(6).rate, 1);
+  assert.equal(next(2).rate, 1);
+  now += 1900;
+  assert.equal(next(3.1).rate, 1);
+  now += 2500;
+  assert.equal(next(1.62).rate, 1);
+  now += 2000;
+  let ahead = 2;
+  const low = next(ahead);
+  assert.equal(rate(low), 0.98);
+  assert.equal(rate(low, 1.02), 0.98 * 1.02);
+  assert.equal(rate(low, 0.92), 0.92);
+  assert.equal(rate(low, 1.04, true), 1);
+  for (let i = 0; i < 160; i++) {
+    now += 1000;
+    ahead += 1 - rate(next(ahead));
+  }
+  assert(ahead >= 5 && ahead <= 5.03);
+  assert.equal(next(ahead).rate, 1);
+  assert.equal(next(0.1).target, 7.8);
+  assert.equal(next(1.9, true).rate, 1);
+});
 test("repeated starvation grows the reserve, stable playback resets it, END never waits", () => {
   let now = 0;
   const next = runInNewContext(script("player") + ";createDirectBuffer()", {
@@ -304,6 +637,26 @@ test("repeated starvation grows the reserve, stable playback resets it, END neve
   assert.equal(next(0, true).target, 0);
 });
 
+test("RC4: absorb a short ACK gap without recording a pause, still brake before queue exhaustion", () => {
+  const brake = runInNewContext(script("broadcast") + ";createSourceBrake");
+  for (const limit of [
+    [2300, 0, 1],
+    [500, 896 * 1024, 20],
+    [800, 70000, 28],
+  ]) {
+    const video = {
+      paused: false,
+      pause() {
+        this.paused = true;
+      },
+    };
+    const update = brake({ video }, {}, () => true, true);
+    assert(!update(2299, 827 * 1024, 21));
+    assert(!video.paused);
+    assert(update(...limit));
+    assert(video.paused);
+  }
+});
 test("source brake drains the queue and ignores late play results on a new encoder", async () => {
   const brake = runInNewContext(script("broadcast") + ";createSourceBrake");
   let active = true,
@@ -365,6 +718,29 @@ test("backpressure never restarts a user pause and a denied play leaves manual r
   assert.equal(button.textContent, "Продолжить");
 });
 
+test("RC4: pace burst appends, cancel on leave and bound a stalled decoder", async () => {
+  let now = 0;
+  const controller = new AbortController();
+  const video = { currentTime: 0, buffered: { length: 1, end: () => 9.5 } };
+  let advance = true;
+  const wait = runInNewContext(script("player") + ";waitForPlaybackRoom", {
+    performance: { now: () => now },
+    setTimeout(fn, ms) {
+      now += ms;
+      if (advance) video.currentTime = now / 1000;
+      fn();
+    },
+  });
+  await wait(video, controller.signal);
+  assert.equal(now, 1000);
+  advance = false;
+  video.currentTime = 0;
+  await assert.rejects(wait(video, controller.signal), /BUFFER_STALLED/);
+  assert.equal(now, 3400);
+  controller.abort();
+  await wait(video, controller.signal);
+  assert.equal(now, 3400);
+});
 test("never count a future range across a gap as playable reserve", () => {
   const ranges = { length: 2, start: (i) => [0, 8][i], end: (i) => [4, 12][i] };
   assert.equal(directReserve(ranges, 3), 1);
@@ -462,7 +838,8 @@ test("never seek across a gap, through starvation, after progress or after leavi
   }
 });
 
-test("early unmute respects buffering, late play failures cannot replace a new session", async () => {
+test("early unmute respects buffering, late play failures cannot replace a new session", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const controls = {
     volume: { value: "0.5" },
     sound: {},
@@ -502,23 +879,23 @@ test("early unmute respects buffering, late play failures cannot replace a new s
       });
     }
   }
+  const api = {
+    onPart: (fn) => {
+      onPart = fn;
+    },
+    appended: () => true,
+    failVideo: () => assert.fail("unexpected abort"),
+  };
   const player = runInNewContext(script("player") + ";createDirectPlayer", {
     performance,
+    setTimeout,
+    clearTimeout,
     window: new EventTarget(),
     MediaSource: Source,
     Uint8Array,
     AbortController,
     URL: { createObjectURL: () => "blob:fixture", revokeObjectURL() {} },
-  })(
-    {
-      onPart: (fn) => {
-        onPart = fn;
-      },
-      appended: () => true,
-      failVideo: () => assert.fail("unexpected abort"),
-    },
-    (id) => controls[id],
-  );
+  })(api, (id) => controls[id]);
   player.authorize("a");
   async function part(seq, seconds) {
     buffered = seconds;
@@ -553,4 +930,31 @@ test("early unmute respects buffering, late play failures cannot replace a new s
   assert.equal(controls.reserve.textContent, "");
   assert.equal(video.playbackRate, 1);
   assert.equal(video.muted, true);
+
+  api.waitForEnd = true;
+  video.currentTime = 0;
+  buffered = 6;
+  await onPart("b", 0, Uint8Array.of(1), false);
+  t.mock.timers.tick(100);
+  player.authorize("c");
+  await onPart("c", 0, Uint8Array.of(1), false);
+  video.dispatchEvent(new Event("resize"));
+  t.mock.timers.tick(199);
+  assert.equal(pending.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(pending.length, 1);
+  assert.equal(video.currentTime, 0);
+  player.authorize(undefined, true);
+  player.authorize(undefined, true);
+  player.authorize("rejoined");
+  buffered = 2.6;
+  await onPart("rejoined", 0, Uint8Array.of(1), false);
+  t.mock.timers.tick(200);
+  assert.equal(pending.length, 2);
+  assert.equal(video.playbackRate, 0.98);
+  player.authorize("next");
+  await onPart("next", 0, Uint8Array.of(1), false);
+  t.mock.timers.tick(200);
+  assert.equal(pending.length, 2);
+  assert.match(controls.movieState.textContent, /5\.8/);
 });

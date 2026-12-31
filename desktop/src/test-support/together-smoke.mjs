@@ -9,6 +9,7 @@ import { app, BrowserWindow } from "electron";
 import { buildWire } from "./build-p2p.mjs";
 import { localNetwork } from "./p2p-local-network.mjs";
 import { openTogetherWindow } from "../main/together-window.mjs";
+import { configureRoomRendering } from "../main/together-rendering.mjs";
 import { openWire } from "../main/p2p-wire.mjs";
 import { createDirectHostIdentity } from "../main/direct-invite.mjs";
 import { createProbeAccess } from "../main/p2p-access.mjs";
@@ -22,6 +23,7 @@ const dir = mkdtempSync(join(tmpdir(), "spectemus-p2p-ui-"));
 app.commandLine.appendSwitch("mute-audio");
 app.on("web-contents-created", (_e, contents) => contents.setAudioMuted(true));
 app.setPath("userData", dir);
+const rendering = configureRoomRendering(app);
 app.on("window-all-closed", () => {});
 let net, host, guest, link;
 const run = (w, code) => w.window.webContents.executeJavaScript(code, true);
@@ -44,7 +46,7 @@ async function watchEncoder() {
   await run(
     host,
     `(()=>{
-    const state=window.encoderBench={draws:0,bytes:0};
+    const state=window.encoderBench={draws:0,bytes:0,slices:0,maxSliceGapMs:0};
     const draw=CanvasRenderingContext2D.prototype.drawImage;
     CanvasRenderingContext2D.prototype.drawImage=function(...args) {
       if(args[0] instanceof HTMLVideoElement) state.draws++;
@@ -52,7 +54,15 @@ async function watchEncoder() {
     };
     const start=MediaRecorder.prototype.start;
     MediaRecorder.prototype.start=function(...args) {
-      this.addEventListener("dataavailable",({data})=>{state.bytes+=data.size});
+      let last = performance.now();
+      this.addEventListener("dataavailable",({data})=>{
+        if (!data.size) return;
+        const now = performance.now();
+        state.maxSliceGapMs = Math.max(state.maxSliceGapMs, Math.round(now-last));
+        last = now;
+        state.slices++;
+        state.bytes+=data.size;
+      });
       return start.apply(this,args);
     };
   })()`,
@@ -60,6 +70,31 @@ async function watchEncoder() {
 }
 
 const profile = process.argv.includes("--load-profile");
+// Only the synthetic fixture bench. Never include a URL, a filename, an
+// invitation or page text. A lost renderer must not mask the first failure.
+async function failureSnapshot(w) {
+  if (!w || w.window.isDestroyed()) return null;
+  return Promise.race([
+    wait(1200, null, { ref: false }),
+    run(
+      w,
+      `(()=>{
+      const read=selector=>{
+        const v=document.querySelector(selector);
+        if(!v)return null;
+        const q=v.getVideoPlaybackQuality(), b=v.buffered;
+        const ranges=[];
+        for(let i=Math.max(0,b.length-2);i<b.length;i++) ranges.push([b.start(i),b.end(i)]);
+        return {position:v.currentTime,duration:v.duration,paused:v.paused,ended:v.ended,
+          ready:v.readyState,height:v.videoHeight,frames:q.totalVideoFrames,dropped:q.droppedVideoFrames,
+          audio:v.webkitAudioDecodedByteCount,ranges};
+      };
+      return {visible:!document.hidden,picker:!!document.getElementById("choose")?.offsetWidth,
+        source:read("#localPreview video"),monitor:read("#monitorVideo"),viewer:read("#video")};
+    })()`,
+    ),
+  ]);
+}
 async function samplePlayers() {
   const read = (w, id) =>
     run(
@@ -68,10 +103,22 @@ async function samplePlayers() {
     const v=document.getElementById(${JSON.stringify(id)});
     const q=v.getVideoPlaybackQuality();
     const screen = {at:performance.now(),frames:q.totalVideoFrames-q.droppedVideoFrames,
-      seconds:v.currentTime,height:v.videoHeight,audio:v.webkitAudioDecodedByteCount};
+      seconds:v.currentTime,height:v.videoHeight,audio:v.webkitAudioDecodedByteCount,dropped:q.droppedVideoFrames};
+    if (${profile}) {
+      let reserveMs = 0;
+      const b = v.buffered;
+      for (let i=0; i<b.length; i++) {
+        if (b.start(i)<=v.currentTime && v.currentTime<b.end(i))
+          reserveMs = Math.round((b.end(i)-v.currentTime)*1000);
+      }
+      screen.output = {visible:!document.hidden,focused:document.hasFocus(),
+        width:v.videoWidth,height:v.videoHeight,rate:v.playbackRate,ready:v.readyState,reserveMs};
+    }
     if(window.encoderBench) {
       const source=document.querySelector('#localPreview video');
-      screen.encoder={...window.encoderBench,source:source?.getVideoPlaybackQuality().totalVideoFrames};
+      screen.encoder={...window.encoderBench,source:source?.getVideoPlaybackQuality().totalVideoFrames,
+        sourceTime:source?.currentTime};
+      window.encoderBench.maxSliceGapMs = 0;
     }
     return screen;
   })()`,
@@ -97,7 +144,14 @@ function cadence(before, after) {
       JSON.stringify({
         position: Math.round(after.viewer.seconds),
         sourceFps: Math.round(rate(first, last, "source")),
+        sourceTime: last.sourceTime,
+        hostDropped: after.monitor.dropped - before.monitor.dropped,
+        guestDropped: after.viewer.dropped - before.viewer.dropped,
+        hostOutput: after.monitor.output,
+        guestOutput: after.viewer.output,
         drawsPerSecond: Math.round(rate(first, last, "draws")),
+        recorderSlices: last.slices - first.slices,
+        maxSliceGapMs: last.maxSliceGapMs,
         recorderKbps: Math.round((rate(first, last, "bytes") * 8) / 1000),
         hostFps: +local.toFixed(2),
         guestFps: +remote.toFixed(2),
@@ -372,7 +426,9 @@ async function smoke() {
       return wire;
     };
   }
-  const slowLink = process.argv.includes("--slow-link");
+  const burst = process.argv.includes("--burst");
+  const slowLink = burst || process.argv.includes("--slow-link");
+  if (burst) assert(fullHD && !process.argv.includes("--slow-link"));
   const recheck = process.argv.includes("--recheck");
   let guestWire,
     timedOut = false;
@@ -390,6 +446,7 @@ async function smoke() {
     const connect = options.connect;
     options.connect = (opts) => {
       const pending = [];
+      let blockedAt;
       let timer;
       function cancel() {
         clearTimeout(timer);
@@ -424,11 +481,25 @@ async function smoke() {
         ...wire,
         post(bytes) {
           const part = readPacket(bytes, 4);
-          const stall = slowLink && hold && !delayed && part.kind === ACK;
+          // A few packets trickle through before the link recovers. Keep
+          // the 5.5 s no-progress deadline, then drain in original order.
+          const backlog = burst && hold && opts.config.role === "host";
+          const stall =
+            slowLink && !burst && hold && !delayed && part.kind === ACK;
+          if (backlog && blockedAt === undefined) {
+            blockedAt = performance.now();
+            delayed = true;
+          }
           if (stall) delayed = true;
-          const due =
+          let due =
             performance.now() +
             (field ? delays[part.seq % delays.length] / 2 : stall ? 3200 : 0);
+          if (backlog)
+            due = Math.max(
+              due,
+              blockedAt +
+                (pending.length || due - blockedAt > 4000 ? 9700 : 4900),
+            );
           pending.push({ bytes, due });
           if (pending.length === 1) flush();
         },
@@ -493,6 +564,25 @@ async function smoke() {
   });
   guest = openTogetherWindow(options);
   await Promise.all([host.ready, guest.ready]);
+  if (burst) {
+    for (const w of [host, guest]) {
+      await run(
+        w,
+        `(()=>{
+        const factory=window.createPlaybackWindow;
+        window.peakAhead=0;
+        window.createPlaybackWindow=(...args)=>{
+          const history=factory(...args),append=history.appended;
+          history.appended=(size,b,pos)=>{
+            if(b.length)window.peakAhead=Math.max(window.peakAhead,b.end(b.length-1)-pos);
+            return append(size,b,pos);
+          };
+          return history;
+        };
+      })()`,
+      );
+    }
+  }
   for (const w of [host, guest]) assert(w.window.webContents.isAudioMuted());
   for (const w of [host, guest]) {
     await visible(w, "buildVersion");
@@ -882,6 +972,13 @@ async function smoke() {
         "el('video').videoHeight===1080 && !el('video').paused",
         "Full HD at field latency",
       );
+      if (profile && rendering) {
+        console.log(
+          "Windows video output: compatibility / GPU composition",
+          rendering.checked,
+          app.getGPUFeatureStatus().gpu_compositing,
+        );
+      }
       if (profile) app.getAppMetrics(); // Seed the CPU usage interval.
       let previous = await samplePlayers();
       let lowCadence = 0;
@@ -919,6 +1016,7 @@ async function smoke() {
             "document.querySelector('#localPreview video').currentTime",
           );
         const beforeBreak = await sourcePosition();
+        const interruptedAt = performance.now();
         // Only this disposable loopback wire. The real verifier must
         // refuse to send during ICE revalidation; never force success.
         await guestWire.webContents.executeJavaScript(`(()=>{
@@ -934,6 +1032,7 @@ async function smoke() {
         })()`);
         for (let i = 0; i < 200 && !timedOut; i++) await wait(100);
         assert(timedOut, "no ICE timeout");
+        const lostAt = performance.now();
         for (const side of [host, guest]) {
           for (
             let i = 0;
@@ -943,6 +1042,7 @@ async function smoke() {
             await wait(100);
           assert.equal(JSON.parse(side.stats.report()).attempts, 2);
         }
+        const searchingAt = performance.now();
         await until(
           guest,
           "el('video').currentTime>2 && !el('video').paused && el('video').webkitAudioDecodedByteCount>0",
@@ -955,6 +1055,14 @@ async function smoke() {
           assert.equal(s.stage, "TRANSFER");
         }
         const afterBreak = await sourcePosition();
+        const resumedAt = performance.now();
+        console.log(
+          "Recovery ms: detection / retry / retry to guest playing past 2s / total",
+          Math.round(lostAt - interruptedAt),
+          Math.round(searchingAt - lostAt),
+          Math.round(resumedAt - searchingAt),
+          Math.round(resumedAt - interruptedAt),
+        );
         assert(
           Math.abs(afterBreak - beforeBreak) < 12,
           "recovery skipped or rewound the scene",
@@ -984,7 +1092,7 @@ async function smoke() {
       }
     }
     assert(Math.max(...differences.map(Math.abs)) < 350);
-    if (fullHD) {
+    if (fullHD && !burst) {
       const inspect = async (h) => {
         await until(
           guest,
@@ -1065,6 +1173,7 @@ async function smoke() {
         minFps = Infinity,
         maxMs = 0,
         hd = 0;
+      const start = previous;
       const samples = soak ? 149 : 27;
       for (let n = 0; n < samples; n++) {
         await wait(4000);
@@ -1116,8 +1225,25 @@ async function smoke() {
         maxMs,
       );
       console.log("Minimum paired FPS over 4-second intervals", minFps);
-      if (field)
+      if (field) {
+        // Measure the stable window only, after the deliberate seeks and
+        // profile changes. A 24 fps movie can lose 20% and still meet 18 fps.
+        for (const key of ["monitor", "viewer"]) {
+          const missed = previous[key].dropped - start[key].dropped;
+          const shown = previous[key].frames - start[key].frames;
+          console.log(
+            "Sustained frames: player / shown / dropped",
+            key,
+            shown,
+            missed,
+          );
+          assert(
+            shown > 0 && missed >= 0 && missed * 20 <= shown + missed,
+            key + ": invalid counters or more than 5% dropped frames",
+          );
+        }
         assert(minFps >= 18, "low sustained playback cadence on host or guest");
+      }
       assert(maxMs < 550 && hd > 0);
       if (fullHD)
         assert(hd >= Math.ceil(samples * 0.8), "lost HD on local connection");
@@ -1186,12 +1312,23 @@ async function smoke() {
       "!el('pause').disabled && !document.querySelector('#localPreview video').paused",
       "source released",
     );
+    if (burst) {
+      await wait(3500);
+      for (const [w, role] of [
+        [host, "host"],
+        [guest, "guest"],
+      ]) {
+        const ahead = await run(w, "window.peakAhead");
+        console.log("Backlog peak seconds", role, ahead);
+        assert(ahead > 0 && ahead <= 10);
+      }
+    }
     // The full-HD fixture is 60s; allow the rest to play in real time.
     await until(
       host,
       item("choose") + "?.offsetWidth",
       "end after slow ACK",
-      fullHD ? 60000 : 20000,
+      burst ? 80000 : fullHD ? 60000 : 20000,
     );
     for (const [w, key] of [
       [host, "monitorVideo"],
@@ -1211,7 +1348,9 @@ async function smoke() {
     }
     noFurtherSearch();
     console.log(
-      "Slow link: 3.2 s receipt delay, held source, both decoders finished without reconnect.",
+      burst
+        ? "Backlog drained: both decoders finished without reconnect."
+        : "Slow link: 3.2 s receipt delay, held source, both decoders finished without reconnect.",
     );
   }
   if (liveRoute) {
@@ -1384,6 +1523,13 @@ void (async () => {
     await smoke();
   } catch (e) {
     status = 1;
+    if (profile || process.argv.includes("--burst")) {
+      const location = e.stack?.match(/together-smoke\.mjs:\d+:\d+/)?.[0];
+      const players = await Promise.all(
+        [host, guest].map((w) => failureSnapshot(w).catch(() => null)),
+      );
+      console.error("Playback at failure", location, JSON.stringify(players));
+    }
     console.error(
       e.message.startsWith("Not ready:") ? e.message : e.name,
       host?.stats.report(),

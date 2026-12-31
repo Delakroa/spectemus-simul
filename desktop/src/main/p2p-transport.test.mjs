@@ -142,6 +142,8 @@ function setup(
     direct = true,
     waitForInvite = false,
     firstContactRetry = false,
+    resuming = false,
+    admission,
     onNetwork,
   } = {},
 ) {
@@ -165,6 +167,7 @@ function setup(
     sctp = { transport: { iceTransport: ice } };
     connectionState = "connected";
     createDataChannel(name, config) {
+      if (admission && config.id !== 42) return {};
       assert.equal(name, "spectemus-probe-v1");
       assert.deepEqual(config, { negotiated: true, ordered: true, id: 42 });
       return dc;
@@ -188,7 +191,9 @@ function setup(
     role,
     waitForInvite,
     firstContactRetry,
-    continuous: firstContactRetry,
+    resuming,
+    continuous: firstContactRetry || resuming,
+    admission,
     onNetwork,
     access,
     roomId: "a".repeat(32),
@@ -234,6 +239,262 @@ const probe = JSON.stringify({
   schemaVersion: 1,
   type: "probe",
   nonce: "d".repeat(32),
+});
+function continuousRoom(t, options = {}) {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const report = stats();
+  Object.assign(report.get("transport"), {
+    dtlsState: "connected",
+    localCertificateId: "local",
+    remoteCertificateId: "remote",
+  });
+  for (const [id, byte] of [
+    ["local", "01"],
+    ["remote", "02"],
+  ])
+    report.set(id, {
+      type: "certificate",
+      fingerprintAlgorithm: "sha-256",
+      fingerprint: Array(32).fill(byte).join(":"),
+    });
+  report.get("b").address = "192.0.2.2";
+  const checked = [],
+    stages = [];
+  const x = setup(t, {
+    firstContactRetry: true,
+    admission: {},
+    onNetwork: (stage) => stages.push(stage),
+    report: () => report,
+    access: {
+      check(address) {
+        if (address) checked.push(address);
+        return {
+          addresses: route.addresses,
+          signals: SIGNAL,
+          deadline: Number.MAX_SAFE_INTEGER,
+        };
+      },
+    },
+    ...options,
+  });
+  const change = () =>
+    x.ice.dispatchEvent(new Event("selectedcandidatepairchange"));
+  const advance = async (ms) => {
+    t.mock.timers.tick(ms);
+    await tick();
+  };
+  return { x, report, change, advance, checked, stages };
+}
+test("RC4 first probe waits for the exact pending pair, including across a monitor tick", async (t) => {
+  const { x, report, advance, stages } = continuousRoom(t);
+  report.get("chosen").state = "in-progress";
+  const joining = x.join();
+  await tick();
+  await advance(600);
+  for (let i = 0; i < 3; i++) await advance(150);
+  assert.deepEqual(x.sent, []);
+  assert.deepEqual(stages, []);
+  report.get("chosen").state = "succeeded";
+  await advance(150);
+  await joining;
+  assert.equal(x.sent.length, 1);
+});
+for (const condition of ["changed", "relay", "timeout"]) {
+  test("RC4 first pending pair does not admit on " + condition, async (t) => {
+    const { x, report, advance, stages } = continuousRoom(t);
+    report.get("chosen").state = "in-progress";
+    const joining = x.join();
+    await tick();
+    await advance(600);
+    if (condition === "changed") {
+      report.set("other", { ...report.get("chosen"), state: "succeeded" });
+      report.get("transport").selectedCandidatePairId = "other";
+    }
+    if (condition === "relay") report.get("b").candidateType = "relay";
+    for (let i = 0; i < 4; i++) await advance(150);
+    await joining;
+    assert.deepEqual(x.sent, []);
+    assert.equal(x.calls.at(-1), "NOT_DIRECT");
+    const reasons = {
+      changed: "PAIR_CHANGED",
+      relay: "PAIR_UNVERIFIED",
+      timeout: "RECHECK_TIMEOUT",
+    };
+    assert.deepEqual(stages, [reasons[condition]]);
+  });
+}
+test("RC4: a long invitation wait cannot spend the initial ICE guard", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { x, advance, change, checked, stages } = continuousRoom(t, {
+    waitForInvite: true,
+  });
+  await tick();
+  now = 60000;
+  x.pc.iceConnectionState = "checking";
+  x.pc.dispatchEvent(new Event("iceconnectionstatechange"));
+  const joining = x.join();
+  await tick();
+  await advance(1200);
+  assert.deepEqual(x.sent, []);
+  change();
+  await advance(200);
+  assert.deepEqual(checked, []);
+  await advance(600);
+  await joining;
+  assert.equal(x.sent.length, 1);
+  change();
+  assert.deepEqual(stages, ["ICE_CHECKING", "PAIR_CHANGED"]);
+  assert.equal(x.calls.at(-1), "ROUTE_CHANGED");
+});
+test("RC4: a late nomination on a fast reconnect precedes the pin, never follows it", async (t) => {
+  t.mock.method(performance, "now", () => 0);
+  const { x, advance, change, checked, stages } = continuousRoom(t, {
+    firstContactRetry: false,
+    resuming: true,
+  });
+  const joining = x.join();
+  await tick();
+  await advance(1224);
+  change();
+  await advance(176);
+  assert.deepEqual(checked, []);
+  assert.deepEqual(x.sent, []);
+  assert.deepEqual(stages, []);
+  await advance(600);
+  await joining;
+  assert.equal(x.sent.length, 1);
+  change();
+  assert.deepEqual(stages, ["PAIR_CHANGED"]);
+  assert.equal(x.calls.at(-1), "ROUTE_CHANGED");
+});
+test("RC4: slow discovery absorbs the extra reconnect guard", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { x, advance } = continuousRoom(t, {
+    firstContactRetry: false,
+    resuming: true,
+  });
+  await tick();
+  now = 2400;
+  const joining = x.join();
+  await tick();
+  await advance(599);
+  assert.equal(x.sent.length, 0);
+  await advance(1);
+  await joining;
+  assert.equal(x.sent.length, 1);
+});
+test("RC4 waits for stable ICE before binding; a later switch revokes immediately", async (t) => {
+  const { x, report, advance, checked, change, stages } = continuousRoom(t);
+  const joining = x.join();
+  await tick();
+  await advance(172);
+  report.set("final", {
+    ...report.get("b"),
+    address: "192.0.2.3",
+    candidateType: "host",
+  });
+  report.get("chosen").remoteCandidateId = "final";
+  change();
+  await advance(428);
+  await advance(599); // includes the main route monitor tick
+  assert.deepEqual(checked, []);
+  assert.deepEqual(x.sent, []);
+  await advance(1);
+  await joining;
+  assert.equal(x.sent.length, 1);
+  assert.deepEqual(checked, ["192.0.2.3", "192.0.2.3"]);
+  change();
+  assert.equal(x.calls.at(-1), "ROUTE_CHANGED");
+  assert.deepEqual(stages, ["PAIR_CHANGED"]);
+});
+test("RC4 revokes a switch during the first stats read, even before the probe", async (t) => {
+  const pending = Promise.withResolvers();
+  const { x, report, advance, change, stages } = continuousRoom(t, {
+    report: () => pending.promise,
+  });
+  const joining = x.join();
+  await tick();
+  await advance(600);
+  change();
+  pending.resolve(report);
+  await joining;
+  assert.equal(x.calls.at(-1), "ROUTE_CHANGED");
+  assert.deepEqual(stages, ["PAIR_CHANGED"]);
+  assert.deepEqual(x.sent, []);
+});
+test("RC4 early probes cannot bypass settling, revocation or relay checks", async (t) => {
+  const { x, report, advance, change } = continuousRoom(t, {
+    role: "guest",
+    early: probe,
+  });
+  const joining = x.join();
+  await tick();
+  change();
+  report.get("b").candidateType = "relay";
+  await advance(600);
+  await advance(600);
+  await joining;
+  assert.equal(x.calls.at(-1), "NOT_DIRECT");
+  assert.deepEqual(x.sent, []);
+});
+test("RC4 rechecks OS permission even while ICE is switching pairs", async (t) => {
+  let allowed = true;
+  const { x, advance, change, stages } = continuousRoom(t, {
+    access: {
+      check: () =>
+        allowed
+          ? {
+              addresses: route.addresses,
+              signals: SIGNAL,
+              deadline: Number.MAX_SAFE_INTEGER,
+            }
+          : null,
+    },
+  });
+  const joining = x.join();
+  await tick();
+  change();
+  await advance(600);
+  allowed = false;
+  await advance(400);
+  assert.equal(x.calls.at(-1), "ROUTE_CHANGED");
+  await advance(200);
+  await joining;
+  assert.deepEqual(stages, ["LEASE_CHANGED"]);
+  assert.deepEqual(x.sent, []);
+});
+test("RC4 must revoke even when route diagnostics cannot be delivered", async (t) => {
+  const { x, advance, change } = continuousRoom(t, {
+    onNetwork() {
+      throw Error("diagnostic channel unavailable");
+    },
+  });
+  const joining = x.join();
+  await tick();
+  for (let i = 0; i < 5; i++) {
+    change();
+    await advance(600);
+  }
+  await joining;
+  assert.equal(x.calls.at(-1), "ROUTE_CHANGED");
+  assert.equal(x.cleanup, 1);
+  assert.deepEqual(x.sent, []);
+});
+test("RC4 repeated ICE switches cannot postpone admission indefinitely", async (t) => {
+  const { x, advance, checked, change, stages } = continuousRoom(t);
+  const joining = x.join();
+  await tick();
+  for (let i = 0; i < 5; i++) {
+    change();
+    await advance(600);
+  }
+  await joining;
+  assert.equal(x.calls.at(-1), "ROUTE_CHANGED");
+  assert.deepEqual(stages, ["PAIR_UNSTABLE"]);
+  assert.deepEqual(checked, []);
+  assert.deepEqual(x.sent, []);
 });
 test("first direct timeout starts at ICE and never treats an unanswered packet as a connection", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
@@ -474,7 +735,7 @@ test("discovery is constrained to the preflight subset, without any implicit fal
     const access = {
       check: async () => ({
         addresses: route.addresses,
-        deadline: 9999999999999,
+        deadline: Number.MAX_SAFE_INTEGER,
         signals,
       }),
     };

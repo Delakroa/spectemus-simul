@@ -5,7 +5,7 @@ import {
   MAX_PAYLOAD,
 } from "./p2p-video-packet.mjs";
 
-export function prepareVideo(pc, role, stop, continuous = false) {
+export function prepareVideo(pc, role, stop, continuous = false, observe) {
   const version = continuous ? 4 : 3;
   const channel = pc.createDataChannel("spectemus-video-v" + version, {
     id: 44,
@@ -66,7 +66,13 @@ export function prepareVideo(pc, role, stop, continuous = false) {
                   channel.bufferedAmount + batch[0].byteLength > highWater;
                   i++
                 ) {
-                  if (i >= 100) return stop("LINK_LOST");
+                  // A short SCTP stall can fit inside the 5.8 s reserve.
+                  // Stay below the independent 5.5 s head receipt timeout.
+                  if (channel.readyState !== "open") return stop("LINK_LOST");
+                  if (i >= 250) {
+                    observe?.("MEDIA_QUEUE_TIMEOUT");
+                    return stop("LINK_LOST");
+                  }
                   await new Promise((resolve) => setTimeout(resolve, 20));
                 }
               }

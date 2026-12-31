@@ -73,8 +73,8 @@ function createHostMonitor(el, api) {
   };
 }
 
-// Slow ACKs: hold the source before the hard queue limits. The recorder keeps
-// a continuous WebM timeline (same frame + silence) until delivery catches up.
+// Slow ACKs: hold the source before the hard queue limits. Pause the recorder
+// too: encoding silence during backpressure would keep filling the queue.
 // Never resume a user pause, a disposed encoder or a previous admission.
 function createSourceBrake(clip, button, active, pipelined = false) {
   const video = clip.video;
@@ -120,6 +120,32 @@ function createSourceBrake(clip, button, active, pipelined = false) {
   };
 }
 
+// Charge drawing and timer jitter to this frame's budget. Reset after a
+// stall instead of trying to encode a burst of missed frames.
+function nextCaptureTime(previous, now, fps) {
+  const period = 1000 / fps;
+  const next = previous + period;
+  return next - now < period / 2 ? now + period : next;
+}
+
+// Chromium on Windows can leave a fully decoded file playing at exactly
+// duration without dispatching ended after a network hold. Do not infer EOF
+// from a stalled clock, rounded display time, a seek or a user's pause.
+function sourceAtEnd(clip, now, since) {
+  const v = clip.video;
+  if (
+    clip.pauseRequested ||
+    v.paused ||
+    v.seeking ||
+    v.readyState < 2 ||
+    !Number.isFinite(v.duration) ||
+    v.duration <= 0 ||
+    v.currentTime !== v.duration
+  )
+    return undefined;
+  return since ?? now;
+}
+
 // Both sources share one bounded encoder, queue and grant. No device capture.
 function createDirectBroadcast(api, el) {
   const canvas = el("previewVideo"),
@@ -136,7 +162,7 @@ function createDirectBroadcast(api, el) {
     clearTimeout(r.timer);
     clearTimeout(r.end);
     r.events.abort();
-    if (r.recorder?.state === "recording") r.recorder.stop();
+    if (r.recorder && r.recorder.state !== "inactive") r.recorder.stop();
   }
   function release(r) {
     stopEncoder(r);
@@ -190,8 +216,10 @@ function createDirectBroadcast(api, el) {
   }
   // 0.7.2 pump: fill available credit instead of waiting one RTT per piece.
   // Read blobs in recorder order. ACKs can overlap, decoder appends cannot.
+  const limit = monitor ? 12 : 1;
+  // Two packets, including both 8-byte wire headers, fit the 96 KiB cap.
+  const payload = monitor ? 48 * 1024 - 8 : 48 * 1024;
   function pump(r) {
-    const limit = monitor ? 12 : 1;
     for (let i = 0; i < Math.min(limit, r.parts.length); i++) {
       const part = r.parts[i];
       if (part.ready) continue;
@@ -245,6 +273,7 @@ function createDirectBroadcast(api, el) {
         }
         if (!receipt) throw Error();
         if (run !== r) return;
+        r.lastProgress = performance.now();
         if (tail) {
           await localEnd;
           if (run !== r) return;
@@ -293,7 +322,7 @@ function createDirectBroadcast(api, el) {
   }
   function enqueue(r, blob) {
     if (run !== r) return;
-    const pieces = Math.max(1, Math.ceil(blob.size / 49152));
+    const pieces = Math.max(1, Math.ceil(blob.size / payload));
     if (
       r.queued + blob.size > (monitor ? 1536 : 384) * 1024 ||
       r.parts.length + pieces > (monitor ? 48 : 16)
@@ -313,11 +342,11 @@ function createDirectBroadcast(api, el) {
     if (blob.size && !r.finished)
       r.quality?.produced(blob.size, slice.capturedAt);
     if (blob.size === 0) r.parts.push({ blob, slice });
-    for (let i = 0; i < blob.size; i += 49152)
+    for (let i = 0; i < blob.size; i += payload)
       r.parts.push({
-        blob: blob.slice(i, i + 49152),
+        blob: blob.slice(i, i + payload),
         slice,
-        last: i + 49152 >= blob.size,
+        last: i + payload >= blob.size,
       });
     pump(r);
     void drain(r);
@@ -391,6 +420,7 @@ function createDirectBroadcast(api, el) {
           "seeking",
           () => {
             r.checkpoints.seek(clip.video.currentTime);
+            r.atEnd = undefined;
           },
           { signal: r.events.signal },
         );
@@ -481,22 +511,47 @@ function createDirectBroadcast(api, el) {
         clip.video.addEventListener("ended", finish, {
           signal: r.events.signal,
         });
+      let due = start + frameMs;
       function tick() {
         if (run !== r || r.finished) return;
         if (clip) {
-          // Do not wait for a late ACK while encoding more HD frames behind it.
-          if (r.pending)
-            r.quality.stalled(r.pending.capturedAt, performance.now());
-          const held = r.brake?.(
-            r.pending ? performance.now() - r.pending.capturedAt : 0,
-            r.queued,
-            r.parts.length,
-          );
-          r.quality.observe(performance.now());
+          // A slice may span several in-flight packets. The age of the
+          // slice includes progress on its predecessors, not just a stall.
+          const now = performance.now();
+          if (monitor) {
+            r.atEnd = sourceAtEnd(clip, now, r.atEnd);
+            if (r.atEnd !== undefined && now - r.atEnd >= 650) return finish();
+          }
+          const progress = r.pending
+            ? Math.max(
+                r.pending.capturedAt,
+                monitor ? (r.lastProgress ?? 0) : 0,
+              )
+            : now;
+          if (r.pending) {
+            const waiting = r.parts[limit];
+            r.quality.stalled(
+              r.pending.capturedAt,
+              now,
+              !!waiting && now - waiting.slice.capturedAt > 250,
+              progress,
+            );
+          }
+          const held = r.brake?.(now - progress, r.queued, r.parts.length);
+          if (held && recorder.state === "recording") recorder.pause();
+          if (!held && recorder.state === "paused") recorder.resume();
+          r.quality.observe(performance.now(), held);
           r.capture?.requestFrame();
           drawVideo(clip.video, r.quality.profile);
           if (held) {
+            due = performance.now() + 200;
             r.timer = setTimeout(tick, 200);
+            return;
+          }
+          if (r.capture) {
+            const now = performance.now();
+            due = nextCaptureTime(due, now, r.quality.profile.fps);
+            r.timer = setTimeout(tick, Math.ceil(due - now));
             return;
           }
         } else draw(Math.min(duration, performance.now() - start));

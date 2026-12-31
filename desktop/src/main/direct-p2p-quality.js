@@ -8,6 +8,7 @@ function createDirectQuality(video, full = false, monitor) {
   ];
   if (full) profiles.push({ width: 1920, height: 1080, fps: 24 });
   let manual;
+  let hdUntil = 0;
   const ceiling = profiles.findLastIndex(
     (p) => video.videoWidth >= p.width && video.videoHeight >= p.height,
   );
@@ -38,7 +39,55 @@ function createDirectQuality(video, full = false, monitor) {
   // decodes the very same acknowledged WebM as the guest, a buffer behind.
   // Compare only like-sized, playing intervals; never downgrade twice on
   // buffered frames from the previous profile.
-  function observe(now) {
+  let ignoreSlowFramesUntil = 0;
+  let heldSince;
+  function observe(now, held = false) {
+    // The local decoder plays the held frame plus silence up to one
+    // buffer later. That gap is not evidence of encoder overload.
+    if (held) {
+      ignoreSlowFramesUntil = now + 10000;
+      heldSince ??= now;
+      // stalled() ignores paused sources, including our own queue brake.
+      // Prepare HD for resume if the brake lasts two recorder slices
+      // and the monitor is consuming the last seconds of its cushion.
+      if (
+        full &&
+        level === 3 &&
+        now - heldSince >= 900 &&
+        monitor?.buffered &&
+        !hasReserve(3)
+      ) {
+        lowerForNetwork(now);
+        reset();
+      }
+    } else {
+      heldSince = undefined;
+      // When the encoder itself falls behind there may be no packets
+      // waiting for ACKs. Act before the missing frames reach the monitor.
+      // The old held frames can mask monitor FPS for 10 s, not the live
+      // recorder. After playing/seek, restart its clock even if the first
+      // new slice hasn't arrived yet.
+      const lastSlice = recent.at(-1)?.at;
+      if (
+        full &&
+        level === 3 &&
+        lastSlice !== undefined &&
+        now - Math.max(lastSlice, validFrom) >= 1350 &&
+        !video.paused &&
+        !video.seeking &&
+        !video.ended &&
+        monitor?.buffered &&
+        !monitor.paused &&
+        !monitor.seeking &&
+        !monitor.ended &&
+        monitor.videoHeight === 1080 &&
+        !hasReserve(4.5)
+      ) {
+        level--;
+        retryAt = now + 20000;
+        reset();
+      }
+    }
     if (!measured || now < nextProbe) return;
     nextProbe = now + 1000;
     if (
@@ -70,19 +119,28 @@ function createDirectQuality(video, full = false, monitor) {
       baseline.time <= last.time ||
       baseline.time - last.time > (now - last.now) * 0.0012 ||
       baseline.output < last.output ||
-      baseline.input <= last.input
+      baseline.input < last.input
     ) {
       poor = 0;
       healthy = false;
       return;
     }
+    const fps = (baseline.output - last.output) / (baseline.time - last.time);
+    const target = profiles[level].fps;
+    // Hidden Windows sources may report no new frames even while the
+    // acknowledged player is advancing at full cadence. Inconclusive input
+    // can confirm smooth output, never diagnose a starved encoder.
+    if (baseline.input === last.input) {
+      healthy = fps >= target * 0.75;
+      poor = 0;
+      return;
+    }
     const expected = Math.min(
-      profiles[level].fps,
+      target,
       ((baseline.input - last.input) * 1000) / (now - last.now),
     );
-    const fps = (baseline.output - last.output) / (baseline.time - last.time);
     healthy = fps >= expected * 0.75;
-    if (healthy || level <= 1) {
+    if (healthy || level <= 1 || now < ignoreSlowFramesUntil) {
       poor = 0;
       return;
     }
@@ -91,16 +149,48 @@ function createDirectQuality(video, full = false, monitor) {
     retryAt = now + 20000;
     reset();
   }
-  function stalled(capturedAt, now) {
+  function hasReserve(seconds) {
+    if (monitor.paused || monitor.seeking || monitor.readyState < 3)
+      return false;
+    const ranges = monitor.buffered;
+    const position = monitor.currentTime;
+    for (let i = 0; i < ranges.length; i++) {
+      if (ranges.start(i) <= position && ranges.end(i) - position >= seconds)
+        return true;
+    }
+    return false;
+  }
+  // A backlog of Full HD slices can outlive the first downshift. Give HD
+  // one playout window to take effect, only while this player has a real,
+  // contiguous cushion. A hard stall or encoder overload still wins.
+  function lowerForNetwork(now, hard = false) {
+    if (level <= 1) return false;
+    if (
+      !hard &&
+      level === 2 &&
+      now < hdUntil &&
+      monitor?.buffered &&
+      hasReserve(3)
+    )
+      return false;
+    level--;
+    hdUntil = level === 2 ? now + 5800 : 0;
+    return true;
+  }
+  function stalled(capturedAt, now, blocked = false, progress = capturedAt) {
+    // Act early only when later data cannot enter the send window.
+    // An isolated late receipt is tolerable within the playout reserve.
+    const deadline = !full ? 580 : blocked ? 1350 : 2200;
     if (
       video.paused ||
       video.seeking ||
       capturedAt < validFrom ||
-      now - capturedAt < (full ? 1350 : 580)
+      now - progress < deadline
     )
       return false;
     // A single late slice can be a large keyframe, not an exhausted link.
-    level = full ? Math.max(Math.min(1, max), level - 1) : 0;
+    if (full && !lowerForNetwork(now, now - progress >= 2200)) return false;
+    if (!full) level = 0;
     reset();
     return true;
   }
@@ -119,6 +209,7 @@ function createDirectQuality(video, full = false, monitor) {
       const requested = profiles.findIndex((p) => p.height === height);
       if (!full || requested < 1 || requested > max) return false;
       manual = requested;
+      hdUntil = 0;
       level = requested;
       reset();
       return true;
@@ -152,21 +243,29 @@ function createDirectQuality(video, full = false, monitor) {
         capturedAt < validFrom ||
         video.paused ||
         video.seeking ||
-        stalled(capturedAt, now)
+        (!full && stalled(capturedAt, now))
       )
         return;
       if (full) {
         // With independent in-flight parts, RTT is not the time to pump
         // the next slice. Measure actual pressure: credit starvation or
         // a growing backlog sustained over several recorder intervals.
-        const late = sentAt - capturedAt > 250 || latency > 950;
+        const late = sentAt - capturedAt > 250;
         slow = late ? slow + 1 : 0;
         if (slow >= 3) {
-          level = Math.max(Math.min(1, max), level - 1);
-          reset();
+          if (lowerForNetwork(now)) reset();
+          else clean = since = 0;
           return;
         }
-        if (late || !healthy || now < retryAt || level >= (manual ?? max)) {
+        // A drained send queue can also mean the source was just held.
+        // Earn an upgrade on playable media, not just prompt receipts.
+        if (
+          late ||
+          !healthy ||
+          now < retryAt ||
+          level >= (manual ?? max) ||
+          (monitor?.buffered && !hasReserve(level === 2 ? 3 : 1.5))
+        ) {
           clean = since = 0;
           return;
         }

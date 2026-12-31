@@ -45,6 +45,7 @@ export function previewDiagnostics(write = () => {}) {
     displayed = 0,
     stage = "START",
     lastStop = "NONE",
+    lastStopDetail,
     movies = 0,
     network,
     lastSample = 0;
@@ -58,6 +59,7 @@ export function previewDiagnostics(write = () => {}) {
       stage,
       attempts,
       lastStop,
+      ...(lastStopDetail && { lastStopDetail }),
       ...(network && { network }),
       ...(route && { route }),
       ...(screen && { screen }),
@@ -88,6 +90,7 @@ export function previewDiagnostics(write = () => {}) {
           ++generation;
           if (stage === "SEARCHING" && attempts > 0) attempts--;
           lastStop = "ROUTE_CHANGED";
+          lastStopDetail = undefined;
           stage = "WAITING_FOR_NETWORK_APPROVAL";
           log();
         }
@@ -96,11 +99,22 @@ export function previewDiagnostics(write = () => {}) {
         ++generation;
         stage = "STOPPED";
         lastStop = phase;
+        lastStopDetail = route;
         log();
       } else if (
         ["RECOVERING", "WAITING", "PENDING", "RECEIPT"].includes(phase) &&
         stage !== phase
       ) {
+        // A wire-originated failure has already set STOPPED. The local
+        // media gate instead publishes RECOVERING before closing the wire.
+        // Don't attribute that interruption to an earlier ICE failure.
+        if (
+          phase === "RECOVERING" &&
+          ["ADMITTED", "TRANSFER", "DELIVERED"].includes(stage)
+        ) {
+          lastStop = "LINK_LOST";
+          lastStopDetail = "MEDIA_INTERRUPTED";
+        }
         stage = phase;
         log();
       }
@@ -110,6 +124,7 @@ export function previewDiagnostics(write = () => {}) {
       ++generation;
       stage = "STOPPED";
       lastStop = "LOCAL_LEAVE";
+      lastStopDetail = undefined;
       log();
     },
     sample(values) {
@@ -139,6 +154,7 @@ export function previewDiagnostics(write = () => {}) {
       generation++;
       stage = "READY";
       lastStop = "NONE";
+      lastStopDetail = undefined;
       network = undefined;
       movies = attempts = delivered = displayed = 0;
       log();
@@ -159,11 +175,16 @@ export function previewDiagnostics(write = () => {}) {
           if (
             [
               "PAIR_CHANGED",
+              "PAIR_UNSTABLE",
+              "BINDING_CHANGED",
+              "LEASE_CHANGED",
+              "LEASE_CHECK_FAILED",
               "PAIR_UNVERIFIED",
               "RECHECK_TIMEOUT",
               "VALIDATION_FAILED",
               "PEER_LEFT",
               "TRANSPORT_DOWN",
+              "MEDIA_QUEUE_TIMEOUT",
             ].includes(value)
           )
             route = value;
@@ -188,6 +209,7 @@ export function previewDiagnostics(write = () => {}) {
             generation++;
             if (stage !== "RECOVERING" || reason !== "CLOSED") {
               lastStop = reasons.has(reason) ? reason : "UNKNOWN";
+              lastStopDetail = route;
               stage = "STOPPED";
             }
             log();

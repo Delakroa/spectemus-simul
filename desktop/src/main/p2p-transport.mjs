@@ -5,12 +5,15 @@ import { liveBinding, prepareAdmission } from "./p2p-binding.mjs";
 import {
   localCandidateAllowed,
   selectedPath,
-  recheckingPath,
+  pendingPath,
   samePath,
   runProbe,
 } from "./p2p-channel.mjs";
 
 const MAX_SEARCH_MS = 45_000;
+const PAIR_QUIET_MS = 600;
+const PAIR_FLOOR_MS = 1400;
+const MAX_PAIR_WINDOWS = 5;
 const loadNostr = () => import("trystero");
 
 export const probeMessages = Object.freeze({
@@ -42,12 +45,15 @@ export function startProbe({
   waitForInvite = false,
   continuous = false,
   firstContactRetry = false,
-  onNetwork = () => {},
+  resuming = false,
+  onNetwork: observeNetwork,
 }) {
   const peers = new Set();
   const pendingChannels = new WeakMap();
   let room, pc, peerId, channel, path, lease, connectivity;
+  let notBefore = 0;
   let live,
+    settling = false,
     checkingPeer = false;
   let closed = false,
     search,
@@ -56,6 +62,12 @@ export function startProbe({
     expiry,
     monitor,
     checking = false;
+  // Diagnostics must never delay revocation or replace the transport reason.
+  function onNetwork(stage) {
+    try {
+      observeNetwork?.(stage);
+    } catch {}
+  }
   function report(code) {
     try {
       onState({ code, message: probeMessages[code] });
@@ -109,6 +121,7 @@ export function startProbe({
           JSON.stringify(lease.addresses) !==
             JSON.stringify(current.addresses)))
     ) {
+      if (lease) onNetwork("LEASE_CHANGED");
       stop(lease ? "ROUTE_CHANGED" : "DENIED");
       return false;
     }
@@ -130,7 +143,7 @@ export function startProbe({
       peers.has(pc)
     );
   }
-  async function verify(rechecks = 0) {
+  async function verify(rechecks = 0, provisional) {
     if (closed) return false;
     try {
       let stats = await pc.getStats();
@@ -159,6 +172,7 @@ export function startProbe({
           live &&
           (info.binding !== live.binding || info.address !== live.address)
         ) {
+          onNetwork("BINDING_CHANGED");
           stop("ROUTE_CHANGED");
           return false;
         }
@@ -172,18 +186,22 @@ export function startProbe({
       }
       // ICE can briefly recheck its selected pair. Hold this operation and
       // repeat all checks. No send, delivery or renewal on "in-progress".
+      // On first contact there is no verified path yet. Remember only the
+      // exact, otherwise eligible pair we are waiting for; it grants nothing.
+      const expected = path ?? provisional;
+      const pending = !next && pendingPath(stats, lease.addresses);
       if (
-        !next &&
+        pending &&
         rechecks < (continuous && path ? 16 : 4) &&
         connectedPeer() &&
-        recheckingPath(stats, lease.addresses, path)
+        (expected ? samePath(expected, pending) : continuous && admission)
       ) {
         await new Promise((resolve) => setTimeout(resolve, 150));
-        return verify(rechecks + 1);
+        return verify(rechecks + 1, pending);
       }
       if (
         !next ||
-        (path && !samePath(path, next)) ||
+        (expected && !samePath(expected, next)) ||
         !connectedPeer() ||
         Date.now() >= lease.deadline
       ) {
@@ -238,15 +256,43 @@ export function startProbe({
       report("CHECKING");
       const ice = pc.sctp?.transport?.iceTransport;
       if (!ice) return stop("NOT_DIRECT");
-      ice.addEventListener("selectedcandidatepairchange", () =>
-        stop("ROUTE_CHANGED"),
-      );
+      let changes = 0;
+      settling = continuous && !!admission;
+      ice.addEventListener("selectedcandidatepairchange", () => {
+        if (closed) return;
+        if (settling) {
+          changes++;
+          return;
+        }
+        onNetwork("PAIR_CHANGED");
+        stop("ROUTE_CHANGED");
+      });
       pc.addEventListener("connectionstatechange", () => {
-        if (pc.connectionState !== "connected") {
+        if (!closed && pc.connectionState !== "connected") {
           onNetwork("TRANSPORT_DOWN");
           stop("LINK_LOST");
         }
       });
+      // On multi-interface peers ICE can still nominate a better pair just
+      // after SCTP opens. No endpoint pin, probe or admission during settling.
+      // Arm strict revocation *before* the first asynchronous verification.
+      // On a fast connection a second nomination can arrive after ~1.2 s.
+      // Count initial ICE checking or rejoin discovery toward the guard.
+      // No change to the overall 3 s settling budget.
+      let remaining = MAX_PAIR_WINDOWS * PAIR_QUIET_MS;
+      while (settling) {
+        const before = changes;
+        const delay = Math.max(PAIR_QUIET_MS, notBefore - performance.now());
+        notBefore = 0;
+        remaining -= delay;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (closed) return;
+        if (changes === before) settling = false;
+        else if (remaining < PAIR_QUIET_MS) {
+          onNetwork("PAIR_UNSTABLE");
+          return stop("ROUTE_CHANGED");
+        }
+      }
       if (!(await verify()) || closed) return;
       const state = pendingChannels.get(pc);
       channel = state.channel;
@@ -307,6 +353,7 @@ export function startProbe({
     if (!(await checkAccess())) return;
     const { joinRoom, setRelayConnectivity } = await loadRoom();
     if (closed || !(await checkAccess())) return;
+    if (resuming) notBefore = performance.now() + PAIR_FLOOR_MS;
     report("SEARCHING");
     if (closed) return;
     // One room per isolated renderer. This switch is scoped to its JS realm.
@@ -342,7 +389,8 @@ export function startProbe({
         });
         const state = { channel: early };
         if (admission) state.admission = prepareAdmission(this, role, stop);
-        if (admission) state.video = prepareVideo(this, role, stop, continuous);
+        if (admission)
+          state.video = prepareVideo(this, role, stop, continuous, onNetwork);
         if (admission && continuous && admission.onConversation)
           state.conversation = prepareConversation(this);
         pendingChannels.set(this, state);
@@ -380,6 +428,9 @@ export function startProbe({
           // Only start the short budget once ICE is actually checking.
           // Do not shorten the host's invitation or interrupt admission.
           if (continuous && firstContactRetry) {
+            // The host may have waited minutes for the invitation to be
+            // opened. Only a real ICE check starts the first-contact guard.
+            notBefore = performance.now() + PAIR_FLOOR_MS;
             directCheck = setTimeout(() => {
               if (!pc) stop("NO_DIRECT_PATH");
             }, 18000);
@@ -439,7 +490,7 @@ export function startProbe({
     if (closed) return room.leave();
     room.onPeerJoin(joined);
     room.onPeerLeave(({ peerId: id }) => {
-      if (id === peerId) {
+      if (!closed && id === peerId) {
         onNetwork("PEER_LEFT");
         stop("LINK_LOST");
       }
@@ -448,9 +499,11 @@ export function startProbe({
       if (checking || closed) return;
       checking = true;
       try {
-        if (pc) await verify();
+        // joined owns first verification, including its provisional pair.
+        if (pc && path) await verify();
         else await checkAccess();
       } catch {
+        if (!closed) onNetwork("LEASE_CHECK_FAILED");
         stop("ROUTE_CHANGED");
       } finally {
         checking = false;

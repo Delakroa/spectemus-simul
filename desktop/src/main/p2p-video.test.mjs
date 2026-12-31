@@ -228,7 +228,7 @@ test("a stalled acknowledgement closes and settles the sender", async (t) => {
   assert.equal(log.aborts, 1);
 });
 
-function transport(role, continuous = false, onReceive) {
+function transport(role, continuous = false, onReceive, observe) {
   let live = true,
     leave,
     post,
@@ -248,6 +248,7 @@ function transport(role, continuous = false, onReceive) {
       live = false;
     },
     continuous,
+    observe,
   );
   const api = {
     onLeave: (fn) => (leave = fn),
@@ -297,6 +298,46 @@ test("room: the stall timer measures lack of progress, not the age of queued pac
   }
   assert((await Promise.all(sends)).every(Boolean));
   assert.equal(h.log.aborts + g.log.aborts, 0);
+});
+test("RC4: survive 3s of SCTP pressure, still require fresh permission before sending", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const allow of [true, false]) {
+    const h = transport("host", true);
+    let checks = 0;
+    h.connect(async () => ++checks && allow);
+    h.enable();
+    h.channel.bufferedAmount = 96 * 1024;
+    const delivery = h.post(packet(DATA, 0, Uint8Array.of(1), 4));
+    for (let i = 0; i < 150; i++) {
+      t.mock.timers.tick(20);
+      await Promise.resolve();
+    }
+    assert(h.active());
+    assert.equal(h.sent.length, 0);
+    h.channel.bufferedAmount = 0;
+    t.mock.timers.tick(20);
+    await delivery;
+    assert.equal(checks, 1);
+    assert.equal(h.sent.length, Number(allow));
+    assert.equal(h.active(), allow);
+  }
+});
+test("RC4: a permanently full SCTP queue closes once with a distinct diagnostic", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stages = [];
+  const h = transport("host", true, null, (s) => stages.push(s));
+  h.connect();
+  h.enable();
+  h.channel.bufferedAmount = 96 * 1024;
+  const delivery = h.post(packet(DATA, 0, Uint8Array.of(1), 4));
+  for (let i = 0; i < 250; i++) {
+    t.mock.timers.tick(20);
+    await Promise.resolve();
+  }
+  await delivery;
+  assert(!h.active());
+  assert.deepEqual(stages, ["MEDIA_QUEUE_TIMEOUT"]);
+  assert.equal(h.sent.length, 0);
 });
 test("room: pause a large batch at the SCTP limit and recheck after drain", async () => {
   const h = transport("host", true);

@@ -195,7 +195,11 @@ function controller({
         run.media?.close();
         run.wire?.close();
         if (current !== waiting) return;
-        const delay = Math.min(8000, 750 * 2 ** session.attempts++);
+        const attempt = session.attempts++;
+        const delay =
+          together && session.playing && attempt === 0
+            ? 250
+            : Math.min(8000, 750 * 2 ** attempt);
         waiting.retry = setTimeout(() => {
           if (current !== waiting) return;
           if (!lease.active() || !roomOpen()) {
@@ -302,6 +306,7 @@ function controller({
           ? {
               ...config,
               continuous: true,
+              resuming,
               firstContactRetry: session.recover && !resuming,
             }
           : config,
