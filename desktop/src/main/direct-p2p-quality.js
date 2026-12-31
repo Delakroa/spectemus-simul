@@ -208,7 +208,7 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     warmupDrop = level === 3 && manual === 3 && now < warmupUntil;
     if (level === 3) {
       requireHeadroom = true;
-      hdUntil = now + 5800;
+      hdUntil = now + (manual ? 5800 : 7400);
       // Some hosts can sustain 24 Hz at HD but never at Full HD. Do
       // not probe every 26 s in a long movie; leave manual selection
       // and the recovery from 360p to HD independent of this cooldown.
@@ -360,7 +360,7 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     lastPlayback = undefined;
     playingUntil = -Infinity;
     if (
-      manual === 3 &&
+      (manual === 3 || (!manual && level === 2)) &&
       !held &&
       !video.paused &&
       !video.seeking &&
@@ -376,6 +376,7 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
         if (
           elapsed <= 1500 &&
           shown > previous.shown &&
+          (manual || (shown - previous.shown) * 1000 >= elapsed * 18) &&
           advanced >= elapsed * 0.8 &&
           advanced <= elapsed * 1.2
         )
@@ -462,8 +463,13 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     }
     return false;
   }
-  function autoReserve() {
-    return !manual && monitor?.buffered && !monitor.ended && hasReserve(3);
+  function autoReserve(now) {
+    if (manual || !monitor?.buffered || monitor.ended) return false;
+    if (hasReserve(3)) return true;
+    // At HD an old backlog can spend part of the 3 s margin before
+    // the smaller frames arrive. Only absorb two extra slow receipts
+    // with recent smooth playout, and never past the hard stall budget.
+    return level === 2 && slow <= 4 && now <= playingUntil && hasReserve(2.2);
   }
   function manualReserve(now) {
     return (
@@ -496,7 +502,7 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     // still backlogs, shed cadence too. Keep the low-load 15 Hz preset
     // for SD originals, explicit SD, encoder overload and the byte cap.
     if (level === 1 && full && max >= 2 && manual !== 1) profiles[1].fps = 20;
-    hdUntil = level === 2 ? now + 5800 : 0;
+    hdUntil = level === 2 ? now + (manual ? 5800 : 7400) : 0;
     return true;
   }
   function stalled(capturedAt, now, blocked = false, progress = capturedAt) {
@@ -525,7 +531,7 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
       now - capturedAt < 2200
     )
       return false;
-    if (full && !hard && (autoReserve() || manualReserve(now))) return false;
+    if (full && !hard && (autoReserve(now) || manualReserve(now))) return false;
     if (full && !lowerForNetwork(now, hard)) return false;
     if (!full) level = 0;
     reset();
@@ -600,7 +606,7 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
         // Retain the slow count and react as soon as the cushion drains.
         if (
           slow >= 3 &&
-          (queued >= 1350 || (!autoReserve() && !manualReserve(now)))
+          (queued >= 1350 || (!autoReserve(now) && !manualReserve(now)))
         ) {
           if (lowerForNetwork(now)) reset();
           else clean = since = 0;

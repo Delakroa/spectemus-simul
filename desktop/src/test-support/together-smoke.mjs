@@ -179,6 +179,32 @@ async function watchEncoder() {
 
 const profile = process.argv.includes("--load-profile");
 const competition = process.argv.includes("--competing-encoder");
+// The player clears its SourceBuffer before the bench can report a
+// failure. Keep the final events in memory in this synthetic run only.
+async function watchDecoder(w, id) {
+  await run(
+    w,
+    `(()=>{
+      const v=document.getElementById(${JSON.stringify(id)});
+      const events=window.decoderHistory=[];
+      const sample=kind=>{
+        const b=v.buffered, ranges=[];
+        for(let i=0;i<Math.min(5,b.length);i++) ranges.push([b.start(i),b.end(i)]);
+        if(b.length>5) ranges.push([b.start(b.length-1),b.end(b.length-1)]);
+        if(events.length===12) events.shift();
+        events.push([Math.round(performance.now()),kind,v.currentTime,v.readyState,
+          v.paused,v.seeking,v.error?.code,b.length,ranges]);
+      };
+      for(const type of ["playing","waiting","seeking","seeked","pause","error"])
+        v.addEventListener(type,()=>sample(type));
+      const wait=window.waitForPlaybackRoom;
+      window.waitForPlaybackRoom=(...args)=>wait(...args).catch(error=>{
+        sample("append-wait-failed");
+        throw error;
+      });
+    })()`,
+  );
+}
 // Only the synthetic fixture bench. Never include a URL, a filename, an
 // invitation or page text. A lost renderer must not mask the first failure.
 async function failureSnapshot(w) {
@@ -199,7 +225,8 @@ async function failureSnapshot(w) {
           audio:v.webkitAudioDecodedByteCount,ranges};
       };
       return {visible:!document.hidden,picker:!!document.getElementById("choose")?.offsetWidth,
-        source:read("#localPreview video"),monitor:read("#monitorVideo"),viewer:read("#video")};
+        source:read("#localPreview video"),monitor:read("#monitorVideo"),viewer:read("#video"),
+        decoder:window.decoderHistory};
     })()`,
     ),
   ]);
@@ -1054,6 +1081,10 @@ async function smoke() {
       );
     }
     if (profile) await watchEncoder();
+    if (profile && pressure) {
+      await watchDecoder(host, "monitorVideo");
+      await watchDecoder(guest, "video");
+    }
     await clip.start(repeat ? "replace-invalid" : "movie");
     if (repeat)
       console.log(

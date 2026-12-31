@@ -34,13 +34,25 @@ function createPlaybackWindow(full = false) {
 // In a burst, leave headroom for the next recorder slice before appending
 // it. Keep the 10 s hard limit on actual media timestamps, even on refill.
 // Holding the ordered receipt paces the sender without dropping WebM bytes.
-async function waitForPlaybackRoom(video, signal) {
-  const until = performance.now() + 2400;
+async function waitForPlaybackRoom(video, signal, blocked) {
+  let since = performance.now();
+  const until = since + 2400;
+  let position = video.currentTime;
   for (;;) {
     if (signal.aborted) return;
     const b = video.buffered;
     if (!b.length || b.end(b.length - 1) - video.currentTime <= 8.5) return;
-    if (performance.now() >= until) throw Error("BUFFER_STALLED");
+    const now = performance.now();
+    if (now >= until) throw Error("BUFFER_STALLED");
+    // A wait can precede the append that reveals the next range.
+    // The full queue cannot drain by waiting for yet another append.
+    if (position !== video.currentTime) {
+      position = video.currentTime;
+      since = now;
+    } else if (now - since >= 500) {
+      blocked?.();
+      since = now;
+    }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
@@ -62,6 +74,7 @@ function directGap(
   end,
   movie = false,
   presentedWait = false,
+  playingThrough = false,
 ) {
   if (position < 0 || !Number.isFinite(position)) return;
   // The first WebM timestamp can be slightly positive. There are no
@@ -93,6 +106,10 @@ function directGap(
     const atEdge = position >= before - 0.045;
     if (!end && length < 0.6 && (!movie || (atEdge && i === ranges.length - 1)))
       return;
+    // Discontinuous video timestamps do not necessarily stop the media
+    // clock. Seeking a healthy decoder into an isolated group of frames
+    // can strand it in HAVE_METADATA before the next random access point.
+    if (atEdge && movie && playingThrough) return "drain";
     if (atEdge) return after + Math.min(0.001, length / 2);
     // The following range cannot fill a sealed gap. Let even the initial
     // range play if it is shorter than the refill target.
@@ -289,52 +306,60 @@ function watchBufferedWait(video, signal, active, movie = () => false) {
     !video.seeking &&
     video.readyState === 2 &&
     video.currentTime > 0;
-  video.addEventListener(
-    "waiting",
-    function checkWait() {
-      if (pending !== undefined || !eligible()) return;
-      if (performance.now() < retryAt && !movie()) return;
-      const position = video.currentTime;
-      pending = setTimeout(() => {
-        pending = undefined;
-        if (!eligible() || Math.abs(video.currentTime - position) > 0.02)
-          return;
-        const { buffered, currentTime } = video;
-        for (let i = 0; i < buffered.length; i++) {
-          if (buffered.start(i) > currentTime) return;
-          const tail = buffered.end(i) - currentTime;
-          if (tail < 0.6) {
-            // Sparse pictures can stall the decoder just beyond the
-            // normal 45 ms edge. A later range cannot extend this one.
-            // Only after a stationary wait, and at most one short step.
-            if (tail <= 0 || tail > 0.1 || i + 1 >= buffered.length || !movie())
-              continue;
-            // A second sealed range can block the same append before
-            // the decoder cooldown expires. Cross each edge only once.
-            const edge = buffered.end(i);
-            if (edge <= lastEdge) return;
-            const next = directGap(buffered, edge, false, true);
-            if (typeof next !== "number" || next - currentTime > 0.75) return;
-            lastEdge = edge;
-            retryAt = performance.now() + 4000;
-            // A wait during seeking can precede seeked and never repeat.
-            // Recheck only this decoder's own step after it lands.
-            video.addEventListener("seeked", checkWait, { signal, once: true });
-            video.currentTime = next;
-            return;
-          }
-          if (performance.now() < retryAt) return;
-          retryAt = performance.now() + 4000;
-          video.currentTime = currentTime + 0.001;
-          return;
-        }
-      }, 240);
-    },
-    { signal },
-  );
+  function checkWait() {
+    if (pending !== undefined || !eligible()) return;
+    if (performance.now() < retryAt && !movie()) return;
+    const position = video.currentTime;
+    pending = setTimeout(() => {
+      pending = undefined;
+      if (!eligible() || Math.abs(video.currentTime - position) > 0.02) return;
+      recover(false);
+    }, 240);
+  }
+  function recover(blocked) {
+    if (!eligible() || (blocked && !movie())) return;
+    const { buffered, currentTime } = video;
+    for (let i = 0; i < buffered.length; i++) {
+      if (buffered.start(i) > currentTime) return;
+      const tail = buffered.end(i) - currentTime;
+      if (tail < 0.6) {
+        // Sparse pictures can stall the decoder just beyond the
+        // normal 45 ms edge. A later range cannot extend this one.
+        // Only after a stationary wait, and at most one short step.
+        // Only a full queue with no progress for 500 ms can
+        // advance past up to one stranded 450 ms recorder slice.
+        if (
+          tail <= 0 ||
+          tail > (blocked ? 0.45 : 0.1) ||
+          i + 1 >= buffered.length ||
+          !movie()
+        )
+          continue;
+        // A second sealed range can block the same append before
+        // the decoder cooldown expires. Cross each edge only once.
+        const edge = buffered.end(i);
+        if (edge <= lastEdge) return;
+        const next = directGap(buffered, edge, false, true);
+        if (typeof next !== "number" || next - currentTime > 0.75) return;
+        lastEdge = edge;
+        retryAt = performance.now() + 4000;
+        // A wait during seeking can precede seeked and never repeat.
+        // Recheck only this decoder's own step after it lands.
+        video.addEventListener("seeked", checkWait, { signal, once: true });
+        video.currentTime = next;
+        return;
+      }
+      if (blocked || performance.now() < retryAt) return;
+      retryAt = performance.now() + 4000;
+      video.currentTime = currentTime + 0.001;
+      return;
+    }
+  }
+  video.addEventListener("waiting", checkWait, { signal });
   for (const event of ["playing", "pause", "seeking", "ended"])
     video.addEventListener(event, cancel, { signal });
   signal.addEventListener("abort", cancel, { once: true });
+  return () => recover(true);
 }
 
 // Same Electron build at both ends. Choose the format before creating
@@ -465,6 +490,10 @@ function createDirectPlayer(api, el) {
       r.end,
       api.waitForEnd && r.demo === false,
       r.displayed.hasFrame && !video.seeking && video.readyState <= 2,
+      r.playing &&
+        r.displayed.hasFrame &&
+        !video.paused &&
+        video.readyState >= 3,
     );
     if (typeof gap === "number" && !video.seeking && !r.blocked) {
       video.currentTime = gap;
@@ -560,7 +589,7 @@ function createDirectPlayer(api, el) {
         if (api.isMonitor) r.ackMs = elapsed;
         r.history.reserve(bytes.length);
         if (api.waitForEnd && r.demo === false) {
-          await waitForPlaybackRoom(video, r.events.signal);
+          await waitForPlaybackRoom(video, r.events.signal, r.blockedAppend);
           if (run !== r) return;
         }
         await once(r.buffer, "updateend", r, () =>
@@ -689,7 +718,7 @@ function createDirectPlayer(api, el) {
     });
     resumeNext = false;
     const options = { signal: r.events.signal };
-    watchBufferedWait(
+    r.blockedAppend = watchBufferedWait(
       video,
       options.signal,
       () => run === r && r.playing && !r.blocked && !r.end && r.hasMedia,

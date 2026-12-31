@@ -228,6 +228,30 @@ test("RC4: drain a short middle range before backpressure blocks the next append
   assert.equal(gap(0.1, offset(0.25)), undefined);
   assert.equal(directGap(offset(0.12), 0, false, false), undefined);
 });
+test("RC4: do not seek a playing decoder into isolated WebM ranges", () => {
+  const gap = runInNewContext(script("player") + ";directGap");
+  const ranges = {
+    length: 4,
+    start: (i) => [32.036, 46.363, 47.143, 47.622][i],
+    end: (i) => [46.184, 46.927, 47.432, 54.901][i],
+  };
+  for (const [pos, next] of [
+    [46.17, 46.363],
+    [46.92, 47.143],
+    [47.43, 47.622],
+  ]) {
+    assert.equal(gap(ranges, pos, false, true, false, true), "drain");
+    assert.equal(gap(ranges, pos, false, true, true, false), next + 0.001);
+  }
+  const windows = {
+    length: 5,
+    start: (i) => [31.374, 46.569, 46.843, 47.322, 47.822][i],
+    end: (i) => [46.393, 46.64, 47.141, 47.644, 55.165][i],
+  };
+  for (const pos of [46.38, 46.63, 47.13, 47.64]) {
+    assert.equal(gap(windows, pos, false, true, false, true), "drain");
+  }
+});
 test("RC4: a waiting decoder can lose the range just played under encoder pressure", () => {
   const gap = runInNewContext(script("player") + ";directGap");
   const ranges = {
@@ -911,6 +935,93 @@ test("RC4: Auto protects HD during the Windows startup backlog only with playabl
       q.sample({ capturedAt, sentAt, now: sentAt + ack, size: 150000 });
     }
     assert.equal(q.profile.height, mode === "normal" ? 720 : 360, mode);
+  }
+});
+test("RC4: only a moving Auto HD monitor may absorb the Windows guest backlog below 3s", () => {
+  for (const mode of [
+    "queue",
+    "stall",
+    "hard",
+    "low",
+    "slow",
+    "stale",
+    "gap",
+    "manual",
+    "severe",
+  ]) {
+    const { q, monitor } = monitored();
+    q.choose(720);
+    if (mode !== "manual") q.choose(0);
+    monitor.videoHeight = 720;
+    let reserve = 2.243;
+    monitor.buffered = {
+      length: 1,
+      start: () => (mode === "gap" ? monitor.currentTime + 0.1 : 0),
+      end: () => monitor.currentTime + reserve,
+    };
+    // Measure local playout while the receipts are still in flight.
+    for (let second = 1; second <= 3; second++) {
+      monitor.currentTime = second;
+      monitor.getVideoPlaybackQuality = () => ({
+        totalVideoFrames: second * 24,
+        droppedVideoFrames: mode === "slow" && second === 3 ? 8 : 0,
+      });
+      q.observe(second * 1000);
+    }
+    assert.equal(q.profile.height, 720, mode);
+    if (mode === "stall" || mode === "hard") {
+      reserve = 2.981;
+      q.stalled(2000, mode === "hard" ? 4200 : 3847, true);
+    } else {
+      if (mode === "low") reserve = 2.199;
+      for (const [i, queued] of [
+        503,
+        1354,
+        mode === "severe" ? 1350 : 1343,
+      ].entries()) {
+        const capturedAt = 1500 + i * 450;
+        const sentAt = capturedAt + queued;
+        q.sample({
+          capturedAt,
+          sentAt,
+          now: 3450 + i * 350 + (mode === "stale" ? 200 : 0),
+          size: 125000,
+        });
+      }
+    }
+    assert.equal(
+      q.profile.height,
+      ["queue", "stall"].includes(mode) ? 720 : 360,
+      mode,
+    );
+    if (mode === "queue") {
+      q.sample({ capturedAt: 2850, sentAt: 4040, now: 4190, size: 125000 });
+      assert.equal(q.profile.height, 720);
+      q.sample({ capturedAt: 3300, sentAt: 4090, now: 4240, size: 125000 });
+      assert.equal(q.profile.height, 360);
+    }
+  }
+});
+test("RC4: protect Auto HD for one startup window, never past a hard stall", () => {
+  for (const ms of [6300, 7399, 7400]) {
+    const { q, monitor } = monitored();
+    q.choose(0);
+    monitor.buffered = { length: 1, start: () => 0, end: () => 7.4 };
+    assert(q.stalled(0, 2200, true));
+    for (const offset of [-900, -450, 0]) {
+      const now = 2200 + ms + offset;
+      q.sample({
+        capturedAt: now - 1750,
+        sentAt: now - 400,
+        now,
+        size: 125000,
+      });
+    }
+    assert.equal(q.profile.height, ms < 7400 ? 720 : 360);
+    if (ms < 7400) {
+      assert(q.stalled(2200 + ms, 4400 + ms, true));
+      assert.equal(q.profile.height, 360);
+    }
   }
 });
 test("RC4: Windows gradual ACK recovery keeps Auto in Full HD with over four seconds of video", () => {
@@ -1768,7 +1879,7 @@ function waitingPlayer(bufferedMovie = false) {
       if (id === timer) timer = undefined;
     },
   });
-  install(
+  const blocked = install(
     video,
     controller.signal,
     () => active,
@@ -1776,6 +1887,7 @@ function waitingPlayer(bufferedMovie = false) {
   );
   return {
     video,
+    blocked,
     wait: () => video.dispatchEvent(new Event("waiting")),
     fire(ms = 240) {
       time += ms;
@@ -1815,6 +1927,53 @@ test("RC4: a decoder stranded just before a sealed gap can release a full append
         setTimeout: () => assert.fail("append did not resume"),
       });
       await wait(p.video, new AbortController().signal);
+    }
+    p.leave();
+  }
+});
+test("RC4: only a full, stationary movie can leave a stranded WebM slice", async () => {
+  for (const mode of [
+    "frozen",
+    "moving",
+    "pause",
+    "gap",
+    "ready",
+    "demo",
+    "abort",
+    "long",
+  ]) {
+    let ms = 0;
+    const p = waitingPlayer(mode !== "demo");
+    const v = p.video;
+    const ctrl = new AbortController();
+    v.buffered = {
+      length: 2,
+      start: (i) => [170, mode === "gap" ? 185.8 : 185.495][i],
+      end: (i) => [mode === "long" ? 185.47 : 185.277, 193.64][i],
+    };
+    const wait = runInNewContext(script("player") + ";waitForPlaybackRoom", {
+      performance: { now: () => ms },
+      setTimeout(fn, delay) {
+        ms += delay;
+        if (mode === "moving") v.currentTime = 185 + ms / 1000;
+        if (mode === "pause") v.paused = true;
+        if (mode === "ready") v.readyState = 4;
+        if (mode === "abort") ctrl.abort();
+        fn();
+      },
+    });
+    const result = wait(v, ctrl.signal, p.blocked);
+    if (mode === "frozen") {
+      await result;
+      assert.equal(v.currentTime, 185.495 + 0.001);
+      assert(ms >= 500 && ms < 1000);
+    } else if (mode === "moving" || mode === "abort") {
+      await result;
+      assert.equal(v.currentTime, mode === "abort" ? 185 : 185 + ms / 1000);
+    } else {
+      await assert.rejects(result, /BUFFER_STALLED/);
+      assert.equal(ms, 2400);
+      assert.equal(v.currentTime, 185);
     }
     p.leave();
   }
