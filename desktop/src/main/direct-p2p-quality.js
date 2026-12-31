@@ -100,7 +100,8 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     playingUntil = -Infinity,
     nextProbe = 0,
     poor = 0,
-    retryAt = 0;
+    retryFullAt = 0,
+    retryHDAt = 0;
   const measured =
     full && monitor?.getVideoPlaybackQuality && video.getVideoPlaybackQuality;
   const countVideo = measured && localVideoCounter();
@@ -113,6 +114,8 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     validFrom = 0;
   let drawStart,
     draws = 0,
+    lateDraws = 0,
+    strained = false,
     captureReady = true,
     requireHeadroom = false,
     steadyWindows = 0;
@@ -126,6 +129,7 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     healthy = !measured;
     since = 0;
     drawStart = undefined;
+    strained = false;
     steadyWindows = 0;
     captureReady = !requireHeadroom || !!manual;
     validFrom = performance.now();
@@ -134,7 +138,7 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
   // The monitor is several seconds behind capture. Count actual drawing
   // opportunities, not decoded source frames or network acknowledgements.
   // Leave headroom in Auto. A requested 1080p can tolerate a smaller margin.
-  function capture(now, held) {
+  function capture(now, held, lateness = 0) {
     if (
       !full ||
       max < 3 ||
@@ -146,17 +150,19 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
       video.readyState < 2
     ) {
       drawStart = undefined;
+      strained = false;
       steadyWindows = 0;
       if (level === 2) captureReady = false;
       return;
     }
     if (drawStart === undefined) {
       drawStart = now;
-      draws = 0;
+      draws = lateDraws = 0;
       captureReady = false;
       return;
     }
     draws++;
+    if (lateness >= 1000 / 48) lateDraws++;
     const elapsed = now - drawStart;
     if (elapsed < 3000) return;
     // Measure at 720p as well. A fast ACK cannot earn another upgrade
@@ -171,16 +177,21 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     if (
       level === 2 &&
       requireHeadroom &&
-      (!manual || (warmupDrop && now < retryAt))
+      (!manual || (warmupDrop && now < retryFullAt))
     ) {
       steadyWindows = fps >= 23.5 ? steadyWindows + 1 : 0;
       captureReady = steadyWindows >= (manual ? 2 : 3);
     } else captureReady = fps >= (manual ? 21 : 23);
-    if (level === 3 && fps < (manual ? 20 : 22.5)) {
+    // At 24 Hz, repeated half-frame delays can consume the margin even
+    // while the average is still acceptable. Require both a shortfall
+    // and at least two such delays per second for two full windows.
+    const tight = !manual && level === 3 && fps < 23.5 && lateDraws >= 6;
+    if (level === 3 && (fps < (manual ? 20 : 22.5) || (tight && strained))) {
       backOffEncoder(now);
     } else {
+      strained = tight;
       drawStart = now;
-      draws = 0;
+      draws = lateDraws = 0;
     }
   }
   function backOffEncoder(now) {
@@ -196,8 +207,11 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
         lastAutoFailure = now;
       }
     }
+    // A later network stall can drop HD to 360p. Cool down only the
+    // encoder profile that failed, not the healthy intermediate step.
+    if (level === 3) retryFullAt = now + 20000;
+    else retryHDAt = now + 20000;
     level--;
-    retryAt = now + 20000;
     reset();
   }
   // Capture and ACKs may both be smooth while the VP8 encoder drops most
@@ -563,11 +577,12 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
           video.ended ||
           !healthy ||
           (level === 2 && (!captureReady || (!manual && now < autoRetryAt))) ||
-          (now < retryAt &&
+          (level === 1 && now < retryHDAt) ||
+          (level === 2 &&
+            now < retryFullAt &&
             !(
               warmupDrop &&
               manual === 3 &&
-              level === 2 &&
               steadyWindows >= 2 &&
               freshHD(now)
             )) ||

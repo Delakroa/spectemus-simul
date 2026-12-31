@@ -28,7 +28,24 @@ test("bench: count pre-wire frames by media time, including complete empty secon
     videoPacketsPerSecond: [2, 2, 0],
     maxGapMs: 1101,
     gapAt: 1.999,
+    keyframes: 0,
+    maxKeyGapMs: null,
   });
+});
+
+test("bench: measure actual WebM keyframe cadence independently of recorder slices", () => {
+  const c = packetCadence();
+  for (const packet of [
+    "0.000,K__",
+    "0.042,___",
+    "0.541,K_",
+    "0.2,K_",
+    "1.041,K__",
+  ])
+    c.add(packet);
+  assert.equal(c.summary().keyframes, 3);
+  assert.equal(c.summary().maxKeyGapMs, 541);
+  assert.deepEqual(c.summary().videoPacketsPerSecond, [3]);
 });
 
 function attach(stats) {

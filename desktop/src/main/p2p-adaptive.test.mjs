@@ -955,6 +955,43 @@ test("RC4: a slow draw loop backs off before the monitor drains old smooth frame
   assert(q.choose(0));
   assert.equal(draws(100, 22), 720);
 });
+test("RC4: Auto sheds sustained late Full HD captures, not a single jittery window", () => {
+  const { q, source } = monitored();
+  let t = 0;
+  const start = () => {
+    assert(q.choose(1080));
+    assert(q.choose(0));
+    q.capture(t, false);
+  };
+  // Model the two consecutive 3s buckets before the macOS saturation:
+  // 68 and 70 ticks, with seven at least half a frame late in each.
+  const window = (ticks, late) => {
+    const from = t;
+    for (let i = 1; i <= ticks; i++) {
+      t = from + (3000 * i) / ticks;
+      q.capture(t, false, i <= late ? 22 : 0);
+    }
+    return q.profile.height;
+  };
+  start();
+  assert.equal(window(68, 7), 1080);
+  assert.equal(window(70, 7), 720);
+  start();
+  assert.equal(window(68, 7), 1080);
+  assert.equal(window(72, 7), 1080);
+  assert.equal(window(70, 7), 1080);
+  assert.equal(window(68, 1), 1080);
+  assert.equal(window(70, 7), 1080);
+  source.paused = true;
+  q.capture(t, false);
+  source.paused = false;
+  q.capture(t, false);
+  assert.equal(window(68, 7), 1080);
+  assert(q.choose(1080));
+  q.capture(t, false);
+  assert.equal(window(68, 7), 1080);
+  assert.equal(window(70, 7), 1080);
+});
 test("RC4: sustained slow capture at 720p cannot keep pushing Auto back to 1080p", () => {
   let t = 0.1;
   const q = runInNewContext(script("quality") + ";createDirectQuality", {
@@ -1014,6 +1051,35 @@ test("RC4: Auto needs sustained capture headroom to retry a failed Full HD profi
   assert.deepEqual(run(22, 7), [1080, 720]);
   assert(q.choose(1080));
   assert.deepEqual(run(22, 12), [1080]);
+});
+test("RC4: a Full HD encoder cooldown must not postpone HD after a separate network outage", () => {
+  let t = 0;
+  const q = runInNewContext(script("quality") + ";createDirectQuality", {
+    performance: { now: () => t },
+  })({ videoWidth: 1920, videoHeight: 1080, readyState: 4 }, true);
+  assert(q.choose(1080));
+  assert(q.choose(0));
+  // A slow encoder drops to HD. The network then stalls independently.
+  for (; t <= 3000; t += 50) q.capture(t, false);
+  assert.equal(q.profile.height, 720);
+  assert(q.stalled(t, t + 2250, true));
+  t += 2250;
+  assert.equal(q.profile.height, 360);
+  let next = t;
+  function advance(end) {
+    for (; t < end; t += 1000 / q.profile.fps) {
+      q.capture(t, false);
+      if (t >= next) {
+        q.sample({ capturedAt: t, sentAt: t, now: t + 60, size: 80000 });
+        next += 450;
+      }
+    }
+    return q.profile.height;
+  }
+  assert.equal(advance(10000), 360);
+  assert.equal(advance(12000), 720);
+  assert.equal(advance(23000), 720);
+  assert.equal(advance(32000), 1080);
 });
 test("RC4: a second Auto overload spaces out Full HD probes but still recovers HD", () => {
   let t = 0,

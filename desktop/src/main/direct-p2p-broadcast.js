@@ -506,7 +506,9 @@ function createDirectBroadcast(api, el) {
                 : 640000
             : 480000,
         audioBitsPerSecond: monitor && clip ? 128000 : 48000,
-        videoKeyFrameIntervalDuration: 2000,
+        // After a gap in the captured video, a decoder may have to wait
+        // for the next keyframe. Limit that tail for buffered movies.
+        videoKeyFrameIntervalDuration: monitor && clip ? 500 : 2000,
       }));
 
       recorder.ondataavailable = ({ data }) => {
@@ -567,7 +569,7 @@ function createDirectBroadcast(api, el) {
           const held = r.brake?.(now - progress, r.queued, r.parts.length);
           if (held && recorder.state === "recording") recorder.pause();
           if (!held && recorder.state === "paused") recorder.resume();
-          if (r.capture) r.quality.capture(now, held);
+          if (r.capture) r.quality.capture(now, held, now - due);
           r.quality.observe(performance.now(), held, now - progress);
           r.capture?.requestFrame();
           drawVideo(clip.video, r.quality.profile);

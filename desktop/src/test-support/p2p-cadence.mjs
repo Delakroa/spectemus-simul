@@ -6,13 +6,23 @@ import { createInterface } from "node:readline";
 export function packetCadence() {
   const counts = [];
   let previous,
+    previousKey,
+    keyframes = 0,
+    maxKeyGap = 0,
     maxGap = 0,
     gapAt;
   return {
     add(line) {
-      if (!/^[0-9]+(?:\.[0-9]+)?$/.test(line)) return;
-      const t = Number(line);
+      const [stamp, flags] = line.split(",");
+      if (!/^[0-9]+(?:\.[0-9]+)?$/.test(stamp)) return;
+      const t = Number(stamp);
       if (t >= 900 || t < previous) return;
+      if (flags?.startsWith("K")) {
+        keyframes++;
+        if (previousKey !== undefined)
+          maxKeyGap = Math.max(maxKeyGap, t - previousKey);
+        previousKey = t;
+      }
       while (counts.length <= Math.floor(t)) counts.push(0);
       counts[Math.floor(t)]++;
       if (previous !== undefined && t - previous > maxGap) {
@@ -26,6 +36,8 @@ export function packetCadence() {
         videoPacketsPerSecond: counts.slice(0, -1),
         maxGapMs: Math.round(maxGap * 1000),
         gapAt,
+        keyframes,
+        maxKeyGapMs: keyframes > 1 ? Math.round(maxKeyGap * 1000) : null,
       };
     },
   };
@@ -47,7 +59,7 @@ export function probeWebM() {
       "-select_streams",
       "v:0",
       "-show_entries",
-      "packet=pts_time",
+      "packet=pts_time,flags",
       "-of",
       "csv=p=0",
       "pipe:0",
