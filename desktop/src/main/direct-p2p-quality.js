@@ -1,6 +1,83 @@
+// Only the local Chromium MediaRecorder stream, never a user file or data
+// received from a peer. Walk element boundaries: compressed bytes can contain
+// any of the same markers. Keep at most a header across packet boundaries.
+// An unfamiliar encoding disables this early signal, not the movie.
+function localVideoCounter() {
+  const header = new Uint8Array(16);
+  let length = 0,
+    skip = 0,
+    disabled = false,
+    number,
+    type,
+    video;
+  let frames = 0,
+    pendingVideo = false;
+  function read(bytes) {
+    for (let i = 0; i < bytes.length && !disabled;) {
+      if (skip) {
+        const take = Math.min(skip, bytes.length - i);
+        skip -= take;
+        if (!skip && pendingVideo) {
+          frames++;
+          pendingVideo = false;
+        }
+        i += take;
+        continue;
+      }
+      header[length++] = bytes[i++];
+      const idWidth = Math.clz32(header[0]) - 23;
+      if (idWidth > 4) return (disabled = true);
+      if (length <= idWidth) continue;
+      const width = Math.clz32(header[idWidth]) - 23;
+      if (width > 8) return (disabled = true);
+      const start = idWidth + width;
+      if (length < start) continue;
+      let id = 0;
+      for (let j = 0; j < idWidth; j++) id = id * 256 + header[j];
+      let size = header[idWidth] & (255 >> width);
+      for (let j = idWidth + 1; j < start; j++) size = size * 256 + header[j];
+      // Segment, Tracks, TrackEntry and Cluster contain the elements of
+      // interest. The segment and clusters may have unknown sizes.
+      if (
+        id === 0x18538067 ||
+        id === 0x1654ae6b ||
+        id === 0xae ||
+        id === 0x1f43b675
+      ) {
+        if (id === 0xae) number = type = undefined;
+        length = 0;
+        continue;
+      }
+      if (!Number.isSafeInteger(size) || size > 2 * 1024 * 1024 || id === 0xa0)
+        return (disabled = true);
+      if (id === 0xd7 || id === 0x83) {
+        if (size !== 1) return (disabled = true);
+        if (length === start) continue;
+        if (id === 0xd7) number = header[start];
+        else type = header[start];
+        if (type === 1 && number) video = number;
+      } else if (id === 0xa3) {
+        if (!video || video > 127 || size <= 4) return (disabled = true);
+        if (length < start + 4) continue;
+        if (!(header[start] & 128) || header[start + 3] & 6)
+          return (disabled = true);
+        pendingVideo = (header[start] & 127) === video;
+      }
+      skip = size - (length - start);
+      length = 0;
+    }
+  }
+  return (bytes) => {
+    read(bytes);
+    return disabled ? undefined : frames;
+  };
+}
+
 // One encoder throughout. Measure whole recorder slices, not individual
 // 48 KiB wire packets: a keyframe can span more than one round trip.
-function createDirectQuality(video, full = false, monitor) {
+function createDirectQuality(video, full = false, monitor, resuming = false) {
+  const warmupUntil = resuming ? performance.now() + 4500 : -Infinity;
+  let warmupDrop = false;
   const profiles = [
     { width: 320, height: 180, fps: 9 },
     { width: 640, height: 360, fps: 15 },
@@ -24,6 +101,8 @@ function createDirectQuality(video, full = false, monitor) {
     retryAt = 0;
   const measured =
     full && monitor?.getVideoPlaybackQuality && video.getVideoPlaybackQuality;
+  const countVideo = measured && localVideoCounter();
+  let sliceBaseline, sparseSince, smoothHDFrom;
   let healthy = !measured;
   let slow = 0,
     clean = 0,
@@ -36,6 +115,7 @@ function createDirectQuality(video, full = false, monitor) {
     requireHeadroom = false,
     steadyWindows = 0;
   function reset() {
+    sliceBaseline = sparseSince = smoothHDFrom = undefined;
     slow = clean = 0;
     baseline = undefined;
     poor = 0;
@@ -82,9 +162,15 @@ function createDirectQuality(video, full = false, monitor) {
     // After an overloaded Full HD capture, 23 draws/s at HD repeatedly
     // pushed a busy host back over budget. Require three consecutive
     // near-24 Hz windows at HD before starting another Auto upgrade.
-    if (level === 2 && requireHeadroom && !manual) {
+    // Only on a manual cold restart, two such windows may run in parallel
+    // with the cooldown. Playback, reserve and ACK gates still apply.
+    if (
+      level === 2 &&
+      requireHeadroom &&
+      (!manual || (warmupDrop && now < retryAt))
+    ) {
       steadyWindows = fps >= 23.5 ? steadyWindows + 1 : 0;
-      captureReady = steadyWindows >= 3;
+      captureReady = steadyWindows >= (manual ? 2 : 3);
     } else captureReady = fps >= (manual ? 21 : 23);
     if (level === 3 && fps < (manual ? 20 : 22.5)) {
       backOffEncoder(now);
@@ -94,6 +180,7 @@ function createDirectQuality(video, full = false, monitor) {
     }
   }
   function backOffEncoder(now) {
+    warmupDrop = level === 3 && manual === 3 && now < warmupUntil;
     if (level === 3) {
       requireHeadroom = true;
       hdUntil = now + 5800;
@@ -108,6 +195,66 @@ function createDirectQuality(video, full = false, monitor) {
     level--;
     retryAt = now + 20000;
     reset();
+  }
+  // Capture and ACKs may both be smooth while the VP8 encoder drops most
+  // pictures. Compare consecutive recorder slices, not network throughput.
+  function recorded(bytes, at, last) {
+    if (!countVideo) return;
+    const frames = countVideo(bytes);
+    if (frames === undefined) {
+      sliceBaseline = sparseSince = smoothHDFrom = undefined;
+      return;
+    }
+    if (!last) return;
+    const now = performance.now();
+    if (
+      level < 2 ||
+      at < validFrom ||
+      now - at > 250 ||
+      video.paused ||
+      video.seeking ||
+      video.ended ||
+      video.readyState < 2
+    ) {
+      sliceBaseline = sparseSince = smoothHDFrom = undefined;
+      return;
+    }
+    const input = video.getVideoPlaybackQuality().totalVideoFrames;
+    const first = sliceBaseline;
+    sliceBaseline = { at, frames, input };
+    if (!first) return;
+    const elapsed = at - first.at;
+    if (level === 2) {
+      if (
+        elapsed >= 250 &&
+        elapsed <= 900 &&
+        frames - first.frames >= elapsed * 0.018
+      )
+        smoothHDFrom ??= first.at;
+      else smoothHDFrom = undefined;
+      return;
+    }
+    // A single late callback (or a brief burst) is inconclusive. Require
+    // sustained, consecutive slices below half rate from a moving source.
+    if (
+      elapsed < 250 ||
+      elapsed > 900 ||
+      input - first.input < elapsed * 0.018 ||
+      frames - first.frames >= elapsed * 0.012
+    ) {
+      sparseSince = undefined;
+      return;
+    }
+    sparseSince ??= at;
+    if (at - sparseSince >= 1500) backOffEncoder(now);
+  }
+  function freshHD(now) {
+    return (
+      smoothHDFrom !== undefined &&
+      sliceBaseline.at - smoothHDFrom >= 1500 &&
+      now >= sliceBaseline.at &&
+      now - sliceBaseline.at <= 900
+    );
   }
   // A starved encoder produces *less* network pressure. The host monitor
   // decodes the very same acknowledged WebM as the guest, a buffer behind.
@@ -187,6 +334,7 @@ function createDirectQuality(video, full = false, monitor) {
       now,
       input: video.getVideoPlaybackQuality().totalVideoFrames,
       output: q.totalVideoFrames - q.droppedVideoFrames,
+      drops: q.droppedVideoFrames,
       time: monitor.currentTime,
     };
     if (
@@ -225,7 +373,12 @@ function createDirectQuality(video, full = false, monitor) {
     // Keep the immediate pressure paths for network and recorder stalls.
     const bufferedHD =
       level === 2 && fps > 0 && monitor.buffered && hasReserve(3);
-    if (++poor < (bufferedHD ? 4 : 2)) return;
+    // Old sparse HD may reach the monitor after encoding has recovered.
+    // Give those fresh pictures two more probes to arrive, never indefinitely
+    // and never if we are actually dropping frames at this decoder.
+    const refilled =
+      bufferedHD && baseline.drops === last.drops && freshHD(now);
+    if (++poor < (refilled ? 6 : bufferedHD ? 4 : 2)) return;
     backOffEncoder(now);
   }
   function hasReserve(seconds) {
@@ -281,6 +434,7 @@ function createDirectQuality(video, full = false, monitor) {
   }
   return {
     capture,
+    recorded,
     observe,
     get profile() {
       return profiles[level];
@@ -355,7 +509,14 @@ function createDirectQuality(video, full = false, monitor) {
           video.ended ||
           !healthy ||
           (level === 2 && (!captureReady || (!manual && now < autoRetryAt))) ||
-          now < retryAt ||
+          (now < retryAt &&
+            !(
+              warmupDrop &&
+              manual === 3 &&
+              level === 2 &&
+              steadyWindows >= 2 &&
+              freshHD(now)
+            )) ||
           level >= (manual ?? max) ||
           (monitor?.buffered && !hasReserve(level === 2 ? 3 : 1.5))
         ) {

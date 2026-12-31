@@ -1,4 +1,5 @@
 import { createClipFixtures, checkLocalClip } from "./p2p-file-smoke.mjs";
+import { probeWebM } from "./p2p-cadence.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -13,7 +14,7 @@ import { configureRoomRendering } from "../main/together-rendering.mjs";
 import { openWire } from "../main/p2p-wire.mjs";
 import { createDirectHostIdentity } from "../main/direct-invite.mjs";
 import { createProbeAccess } from "../main/p2p-access.mjs";
-import { END, ACK, readPacket } from "../main/p2p-video-packet.mjs";
+import { END, ACK, DATA, DEMO, readPacket } from "../main/p2p-video-packet.mjs";
 import {
   createRouteObserver,
   createRoutedProbeAccess,
@@ -40,22 +41,35 @@ async function click(w, id) {
   await visible(w, id);
   await run(w, item(id) + ".click()");
 }
-// Bench only. Count draws and bytes before packetization. Never copy
-// the movie, clipboard contents, addresses or connection identifiers.
+// Bench only. Preserve profile transitions across sampling and rejoin.
+const probes = [];
 async function watchEncoder() {
   await run(
     host,
     `(()=>{
     const state=window.encoderBench={draws:0,bytes:0,slices:0,maxSliceGapMs:0,changes:[],
       maxDrawMs:0,slowDraws:0,maxDrawGapMs:0};
+    const history=window.encoderHistory=[];
+    const captures=window.captureHistory=[];
     const createQuality=window.createDirectQuality;
     window.createDirectQuality=(...args)=>{
       const q=createQuality(...args);
-      for (const key of ["choose","capture","observe","stalled","sample","produced"]) {
+      const count=window.localVideoCounter();
+      state.muxed=0;
+      const start=performance.now();
+      const record=(method,profile)=>{
+        if(history.length>=128) history.shift();
+        history.push([Math.round(performance.now()-start),method,profile,
+          Number(document.getElementById("streamQuality").value)]);
+      };
+      record("start",q.profile.height);
+      for (const key of ["choose","capture","observe","stalled","sample","produced","recorded"]) {
         const call=q[key];
         q[key]=(...params)=>{
           const before=q.profile.height;
           const result=call(...params);
+          if(key==="recorded") state.muxed=count(params[0]);
+          if (before!==q.profile.height || key==="choose") record(key,q.profile.height);
           if (before!==q.profile.height) {
             if(state.changes.length>=16) state.changes.shift();
             state.changes.push([key,before,q.profile.height]);
@@ -82,6 +96,35 @@ async function watchEncoder() {
     };
     const start=MediaRecorder.prototype.start;
     MediaRecorder.prototype.start=function(...args) {
+      // Discard each synthetic frame immediately. No pixel readback. Counts
+      // indicate delivery to a second sink, not successful compression.
+      if (typeof MediaStreamTrackProcessor === "function") try {
+        const track=this.stream.getVideoTracks()[0];
+        const processor=new MediaStreamTrackProcessor({track,maxBufferSize:1});
+        const reader=processor.readable.getReader();
+        const counts=[];
+        captures.push(counts);
+        state.captured=0;
+        const from=performance.now();
+        this.addEventListener("stop",()=>void reader.cancel().catch(()=>{}),{once:true});
+        void (async()=>{
+          try {
+            for (;;) {
+              const {done,value}=await reader.read();
+              if(done) break;
+              value.close();
+              state.captured++;
+              const second=Math.floor((performance.now()-from)/1000);
+              if(second>=900) break;
+              counts[second]=(counts[second]??0)+1;
+            }
+          } finally {
+            reader.releaseLock();
+          }
+        })().catch(()=>{state.captured=undefined});
+      } catch {
+        state.captured=undefined;
+      }
       let last = performance.now();
       this.addEventListener("dataavailable",({data})=>{
         if (!data.size) return;
@@ -144,7 +187,8 @@ async function samplePlayers() {
     }
     if(window.encoderBench) {
       const source=document.querySelector('#localPreview video');
-      screen.encoder={...window.encoderBench,source:source?.getVideoPlaybackQuality().totalVideoFrames,
+      screen.encoder={...window.encoderBench,
+        source:source?.getVideoPlaybackQuality().totalVideoFrames,
         sourceTime:source?.currentTime};
       window.encoderBench.maxSliceGapMs = 0;
       window.encoderBench.maxDrawMs = window.encoderBench.maxDrawGapMs = 0;
@@ -180,6 +224,8 @@ function cadence(before, after) {
         hostOutput: after.monitor.output,
         guestOutput: after.viewer.output,
         drawsPerSecond: Math.round(rate(first, last, "draws")),
+        trackFps: Math.round(rate(first, last, "captured")),
+        muxFps: Math.round(rate(first, last, "muxed")),
         maxDrawMs: last.maxDrawMs,
         maxDrawGapMs: last.maxDrawGapMs,
         drawsOverHalf24HzPeriod: last.slowDraws - first.slowDraws,
@@ -484,6 +530,7 @@ async function smoke() {
     const connect = options.connect;
     options.connect = (opts) => {
       const pending = [];
+      let probe;
       let blockedAt;
       let timer;
       function cancel() {
@@ -519,6 +566,19 @@ async function smoke() {
         ...wire,
         post(bytes) {
           const part = readPacket(bytes, 4);
+          if (profile && opts.config.role === "host" && part.kind === END) {
+            probe = undefined;
+          } else if (
+            profile &&
+            opts.config.role === "host" &&
+            (part.kind === DATA || part.kind === DEMO)
+          ) {
+            if (!probe) {
+              probe = probeWebM();
+              probes.push(probe);
+            }
+            probe.write(part.payload);
+          }
           // A few packets trickle through before the link recovers. Keep
           // the 5.5 s no-progress deadline, then drain in original order.
           const backlog = burst && hold && opts.config.role === "host";
@@ -1054,6 +1114,8 @@ async function smoke() {
             "document.querySelector('#localPreview video').currentTime",
           );
         const beforeBreak = await sourcePosition();
+        const selected = () => run(host, "el('streamQuality').value");
+        assert.equal(await selected(), "1080", "manual profile before loss");
         const interruptedAt = performance.now();
         // Only this disposable loopback wire. The real verifier must
         // refuse to send during ICE revalidation; never force success.
@@ -1094,6 +1156,7 @@ async function smoke() {
         }
         const afterBreak = await sourcePosition();
         const resumedAt = performance.now();
+        assert.equal(await selected(), "1080", "manual profile lost on rejoin");
         console.log(
           "Recovery ms: detection / retry / retry to guest playing past 2s / total",
           Math.round(lostAt - interruptedAt),
@@ -1573,8 +1636,25 @@ void (async () => {
       guest?.stats.report(),
     );
   } finally {
+    if (profile && host && !host.window.isDestroyed()) {
+      const history = await Promise.race([
+        run(
+          host,
+          "({changes:window.encoderHistory,capturedPerSecond:window.captureHistory})",
+        ).catch(() => null),
+        wait(1000, null, { ref: false }),
+      ]);
+      console.log(
+        "Encoder ms / method / height / selection",
+        JSON.stringify(history),
+      );
+    }
     for (const win of BrowserWindow.getAllWindows()) win.destroy();
     net?.close();
+    for (const probe of probes) {
+      const summary = await probe.finish();
+      console.log("WebM before wire", JSON.stringify(summary));
+    }
     await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(
       () => {},
     );

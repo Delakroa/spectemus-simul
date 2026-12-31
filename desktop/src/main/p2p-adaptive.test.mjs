@@ -407,6 +407,143 @@ test("room: field delays do not trap auto; forced Full HD backs off on credit st
   send();
   assert.equal(q.profile.height, 720);
 });
+// Local recorder: audio first, video second. A payload containing actual
+// block markers must not be reinterpreted as another block.
+const tracks = [
+  0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0x01, 255, 255, 255,
+  255, 255, 255, 255, 0x16, 0x54, 0xae, 0x6b, 0x90, 0xae, 0x86, 0xd7, 0x81, 1,
+  0x83, 0x81, 2, 0xae, 0x86, 0x83, 0x81, 1, 0xd7, 0x81, 2, 0x1f, 0x43, 0xb6,
+  0x75, 0xff,
+];
+const picture = [0xa3, 0x40, 5, 0x82, 0, 10, 0x80, 0];
+test("RC4: local packet counter survives arbitrary boundaries and never counts audio or marker bytes", () => {
+  const make = runInNewContext(script("quality") + ";localVideoCounter");
+  const partial = make();
+  assert.equal(partial([...tracks, ...picture.slice(0, -1)]), 0);
+  assert.equal(partial(picture.slice(-1)), 1);
+  const stream = Uint8Array.from([
+    ...tracks,
+    0xa3,
+    0x8c,
+    0x81,
+    0,
+    0,
+    0x80,
+    ...picture,
+    ...picture,
+    ...picture,
+  ]);
+  for (let n = 1; n <= stream.length; n++) {
+    const read = make();
+    for (let i = 0; i < stream.length; i += n) read(stream.subarray(i, i + n));
+    assert.equal(read([]), 2);
+  }
+  for (const extra of [
+    [0],
+    [0xa3, 0],
+    [0xa3, 0x84, 0x82, 0, 0, 6],
+    [0xa0, 0x80],
+    [0xa3, 0xff, 0x01, 0, 0, 0],
+  ]) {
+    const read = make();
+    assert.equal(read([...tracks, ...extra]), undefined);
+    assert.equal(read(picture), undefined);
+  }
+});
+test("RC4: early overload needs an active fast source and fresh, sparse WebM, not a dip, a pause or delayed reads", () => {
+  for (const mode of [
+    "overload",
+    "normal",
+    "short",
+    "slow",
+    "pause",
+    "seek",
+    "queue",
+    "unknown",
+    "inactive",
+  ]) {
+    let now = 0,
+      input = 0;
+    const source = {
+      videoWidth: 1920,
+      videoHeight: 1080,
+      readyState: 4,
+      getVideoPlaybackQuality: () => ({ totalVideoFrames: input }),
+    };
+    const q = runInNewContext(script("quality") + ";createDirectQuality", {
+      performance: { now: () => now },
+    })(source, true, { getVideoPlaybackQuality: () => ({}) });
+    assert(q.choose(1080));
+    q.recorded(mode === "unknown" ? [0] : tracks, 0, false);
+    for (let i = 0; i <= 5; i++) {
+      now = i * 450;
+      input += mode === "slow" ? 4 : 11;
+      source.paused = mode === "pause" && i === 2;
+      source.seeking = mode === "seek" && i === 2;
+      source.readyState = mode === "inactive" ? 1 : 4;
+      const n = mode === "normal" || (mode === "short" && i > 1) ? 11 : 3;
+      for (let j = 0; j < n; j++)
+        q.recorded(picture, now - (mode === "queue" ? 350 : 0), j === n - 1);
+      assert.equal(
+        q.profile.height,
+        i === 5 && mode === "overload" ? 720 : 1080,
+        mode,
+      );
+    }
+  }
+});
+
+test("RC4: sparse encoded video on a manual restart uses the same guarded recovery as slow drawing", () => {
+  for (const condition of ["smooth", "sparse", "unsupported"]) {
+    let t = 0,
+      next = 0,
+      input = 0;
+    const source = {
+      videoWidth: 1920,
+      videoHeight: 1080,
+      readyState: 4,
+      getVideoPlaybackQuality: () => ({ totalVideoFrames: input }),
+    };
+    const monitor = {
+      currentTime: 0,
+      readyState: 4,
+      videoHeight: 1080,
+      buffered: {
+        length: 1,
+        start: () => 0,
+        end: () => monitor.currentTime + 3.5,
+      },
+      getVideoPlaybackQuality: () => ({
+        totalVideoFrames: input,
+        droppedVideoFrames: 0,
+      }),
+    };
+    const q = runInNewContext(script("quality") + ";createDirectQuality", {
+      performance: { now: () => t },
+    })(source, true, monitor, true);
+    assert(q.choose(1080));
+    q.recorded(tracks, 0, false);
+    for (; t < 18000; t += 1000 / 24) {
+      input++;
+      q.capture(t, false);
+      monitor.currentTime = t / 1000;
+      q.observe(t);
+      if (t >= next) {
+        next += 450;
+        const count =
+          t < 3200 || (condition === "sparse" && t > 11800) ? 4 : 11;
+        for (let j = 0; j < count; j++) q.recorded(picture, t, j === count - 1);
+        if (condition === "unsupported" && t > 13900) q.recorded([0], t, false);
+        q.sample({ capturedAt: t, sentAt: t, now: t + 60, size: 130000 });
+      }
+      if (t >= 3200) monitor.videoHeight = 720;
+      if (t >= 3200 && (t < 13000 || condition !== "smooth"))
+        assert.equal(q.profile.height, 720);
+    }
+    assert.equal(q.profile.height, condition === "smooth" ? 1080 : 720);
+  }
+});
+
 function monitored() {
   let t = 0,
     input = 0,
@@ -431,9 +568,12 @@ function monitored() {
   })(source, true, monitor);
   assert(q.choose(1080));
   q.observe(0);
-  function seconds(n, fps, read = 24, lost = 0) {
+  function seconds(n, fps, read = 24, lost = 0, onSlice) {
     for (let i = 0; i < n; i++) {
-      t += 1000;
+      t += 500;
+      onSlice?.(t);
+      t += 500;
+      onSlice?.(t);
       input += read;
       output += fps;
       drops += lost;
@@ -575,6 +715,63 @@ test("RC4: release of the queue brake is not a recorder stall before playing fir
   q.observe(3450, false);
   assert.equal(q.profile.height, 720);
 });
+test("RC4: a cold rejoin gets just one earlier manual retry, only after near-full HD cadence and clean ACKs", () => {
+  function run(resuming, first, steady) {
+    let now = 0,
+      next = 0;
+    const source = {
+      videoWidth: 1920,
+      videoHeight: 1080,
+      readyState: 4,
+      getVideoPlaybackQuality: () => ({
+        totalVideoFrames: Math.floor(now * 0.024),
+      }),
+    };
+    const monitor = {
+      currentTime: 0,
+      readyState: 4,
+      buffered: {
+        length: 1,
+        start: () => 0,
+        end: () => monitor.currentTime + 3.6,
+      },
+      videoHeight: 1080,
+      getVideoPlaybackQuality: () => ({
+        totalVideoFrames: Math.floor(now * 0.024),
+        droppedVideoFrames: 0,
+      }),
+    };
+    const q = runInNewContext(script("quality") + ";createDirectQuality", {
+      performance: { now: () => now },
+    })(source, true, monitor, resuming);
+    assert(q.choose(1080));
+    q.recorded(tracks, 0, false);
+    let upAt, downAt;
+    while (now < 40000) {
+      monitor.currentTime = now / 1000;
+      monitor.videoHeight = q.profile.height;
+      q.capture(now, false);
+      q.observe(now);
+      if (now >= next) {
+        for (let j = 0; j < 11; j++) q.recorded(picture, now, j === 10);
+        q.sample({ capturedAt: now, sentAt: now, now: now + 60, size: 130000 });
+        next += 450;
+      }
+      if (q.profile.height === 720) downAt ??= now;
+      else if (downAt) upAt ??= now;
+      now += 1000 / (now < 3050 ? first : upAt ? 18 : steady);
+    }
+    assert(downAt >= 3000 && downAt < 3200);
+    if (upAt && upAt < 20000) assert.equal(q.profile.height, 720);
+    return upAt;
+  }
+  assert(run(false, 19, 24) > 28000);
+  assert(run(true, 19, 22) > 28000);
+  assert.equal(run(true, 19, 20), undefined);
+  const resumed = run(true, 19, 24);
+  assert(resumed > 14000 && resumed < 16000);
+});
+
 test("RC4: a slow draw loop backs off before the monitor drains old smooth frames", () => {
   const { q, source } = monitored();
   let now = 0;
@@ -816,6 +1013,36 @@ test("RC4: a brief HD output dip with a full buffer must not force 15 fps", () =
     }
   }
 });
+test("RC4: only fresh smooth HD protects an old sparse buffer; a real decoder failure still wins", () => {
+  for (const mode of ["smooth", "sparse", "stale", "drops", "pause"]) {
+    const { q, monitor, seconds } = monitored();
+    assert(q.choose(720));
+    assert(q.choose(0));
+    monitor.videoHeight = 720;
+    monitor.buffered = {
+      length: 1,
+      start: () => 0,
+      end: () => monitor.currentTime + 6,
+    };
+    seconds(3, 24);
+    q.recorded(tracks, 3000, false);
+    for (let i = 1; i <= 6; i++) {
+      if (i === 4 && mode === "pause") q.reset();
+      const height = seconds(1, 6, 24, mode === "drops" ? 3 : 0, (at) => {
+        if (mode === "stale" && i > 3) return;
+        const n = mode === "sparse" ? 4 : 12;
+        for (let j = 0; j < n; j++) q.recorded(picture, at, j === n - 1);
+      });
+      if (mode === "pause") {
+        assert.equal(height, 720);
+        continue;
+      }
+      const limit = mode === "smooth" ? 6 : 4;
+      assert.equal(height, i >= limit ? 360 : 720, mode);
+    }
+  }
+});
+
 test("RC4: a starving encoder backs off despite fast ACKs and recovers only after stable playback", () => {
   const { seconds, monitor } = monitored();
   assert.equal(seconds(1, 4), 1080);

@@ -232,6 +232,8 @@ function createDirectBroadcast(api, el) {
           if (run !== r) return;
           const bytes = new Uint8Array(await part.blob.arrayBuffer());
           if (run !== r) return;
+          if (bytes.length && !r.finished)
+            r.quality?.recorded(bytes, part.slice.capturedAt, part.last);
           const seq = r.seq++;
           const demo = !seq && !r.clip && !!bytes.length;
           part.slice.sentAt ??= performance.now();
@@ -432,6 +434,7 @@ function createDirectBroadcast(api, el) {
           clip.video,
           !!selector,
           monitor && el("monitorVideo"),
+          Boolean(previous?.stream),
         );
         if (selector) {
           const choose = () => {

@@ -10,6 +10,26 @@ import {
   P2P_VERSION,
 } from "../preview/diagnostics.mjs";
 import { receipt, packet, END, DATA } from "../main/p2p-video-packet.mjs";
+import { packetCadence } from "./p2p-cadence.mjs";
+
+test("bench: count pre-wire frames by media time, including complete empty seconds", () => {
+  const c = packetCadence();
+  for (const line of [
+    "N/A",
+    "0.024",
+    "0.065",
+    "1.000",
+    "1.999",
+    "3.100",
+    "3.14",
+  ])
+    c.add(line);
+  assert.deepEqual(c.summary(), {
+    videoPacketsPerSecond: [2, 2, 0],
+    maxGapMs: 1101,
+    gapAt: 1.999,
+  });
+});
 
 function attach(stats) {
   let handlers;
