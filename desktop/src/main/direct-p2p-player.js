@@ -86,12 +86,35 @@ function createDirectBuffer(movie = false, resumed = false) {
   // Only the first movie after re-admission gets a short start. The
   // depleted-reserve policy rebuilds the cushion; starvation still refills.
   let target = movie ? (resumed ? 2.4 : 5.8) : 1.65;
-  let catchUp = false;
+  let catchUp = false,
+    draining = false;
   let lowSince,
     rebuilding = false;
   let refillAt = -Infinity,
     reserve = movie ? 5.8 : 2;
-  return (ahead, end) => {
+  return (ahead, end, gap, ranges, position) => {
+    // A sealed range must play out, but it isn't the end of the movie.
+    // Prime the continuation before showing a short prefix. Don't count
+    // it in 'ahead' or wait past the 8.5 s backpressure boundary.
+    if (!end && gap === "drain") {
+      if (
+        !draining &&
+        movie &&
+        target &&
+        ahead < target &&
+        ranges?.length > 1
+      ) {
+        const last = ranges.length - 1;
+        const tail = ranges.end(last);
+        if (tail - ranges.start(last) < target && tail - position < 7.8)
+          return { target, rate: 1 };
+      }
+      // The distance to the tail shrinks as we play. Do not re-arm
+      // buffering mid-range once this prefix was cleared to drain.
+      draining = true;
+      return { target: 0, rate: 1 };
+    }
+    draining = false;
     if (end) {
       target = 0;
       catchUp = false;
@@ -384,7 +407,13 @@ function createDirectPlayer(api, el) {
       video.currentTime = gap;
     }
     const ahead = directReserve(video.buffered, video.currentTime);
-    const policy = r.policy(ahead, r.end || gap === "drain");
+    const policy = r.policy(
+      ahead,
+      r.end,
+      gap,
+      video.buffered,
+      video.currentTime,
+    );
     const { target } = policy;
     const rate = directPlayoutRate(
       policy,
@@ -407,7 +436,13 @@ function createDirectPlayer(api, el) {
       status.textContent = "Буферизация до " + target + " с…";
     } else if (!r.playing && !r.blocked) {
       if (r.startTimer !== undefined) return;
-      if (!r.started && api.waitForEnd && r.demo === false && !r.end && !gap) {
+      if (
+        !r.started &&
+        api.waitForEnd &&
+        r.demo === false &&
+        !r.end &&
+        (!gap || gap === "drain")
+      ) {
         r.started = true;
         const delay = directStartDelay(api.isMonitor ? r.ackMs : undefined);
         if (delay) {

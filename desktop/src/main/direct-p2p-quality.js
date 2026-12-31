@@ -113,21 +113,21 @@ function createDirectQuality(video, full = false, monitor) {
   // buffered frames from the previous profile.
   let ignoreSlowFramesUntil = 0;
   let heldSince;
-  function observe(now, held = false) {
+  function observe(now, held = false, blockedMs = 0) {
     // The local decoder plays the held frame plus silence up to one
     // buffer later. That gap is not evidence of encoder overload.
     if (held) {
       ignoreSlowFramesUntil = now + 10000;
       heldSince ??= now;
       // stalled() ignores paused sources, including our own queue brake.
-      // Prepare HD for resume if the brake lasts two recorder slices
-      // and the monitor is consuming the last seconds of its cushion.
+      // Keep the age of the pending ACK across an automatic pause. A
+      // user pause never enters this branch. Downshift just once.
       if (
         full &&
         level === 3 &&
-        now - heldSince >= 900 &&
         monitor?.buffered &&
-        !hasReserve(3)
+        (blockedMs >= 2200 ||
+          ((blockedMs >= 1350 || now - heldSince >= 900) && !hasReserve(3)))
       ) {
         lowerForNetwork(now);
         reset();
@@ -261,8 +261,19 @@ function createDirectQuality(video, full = false, monitor) {
       now - progress < deadline
     )
       return false;
-    // A single late slice can be a large keyframe, not an exhausted link.
-    if (full && !lowerForNetwork(now, now - progress >= 2200)) return false;
+    // Let Auto ride out a blocked send window while acknowledged video
+    // still plays. Recheck on each tick; never extend the hard deadline.
+    const hard = now - progress >= 2200;
+    if (
+      full &&
+      !manual &&
+      !hard &&
+      monitor?.buffered &&
+      !monitor.ended &&
+      hasReserve(3)
+    )
+      return false;
+    if (full && !lowerForNetwork(now, hard)) return false;
     if (!full) level = 0;
     reset();
     return true;

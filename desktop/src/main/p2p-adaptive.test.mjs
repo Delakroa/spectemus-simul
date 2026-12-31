@@ -93,6 +93,57 @@ test("RC4: drain before a sealed hole at startup and on refill, without counting
     );
   }
 });
+test("RC4: draining an early sealed gap preserves the reserve for the next range", () => {
+  const { directGap, directReserve, createDirectBuffer } = runInNewContext(
+    script("player") + ";({ directGap, directReserve, createDirectBuffer })",
+    { performance },
+  );
+  const ranges = {
+    length: 2,
+    start: (i) => [0, 1.116][i],
+    end: (i) => [0.532, 2.7][i],
+  };
+  for (const [mode, goal] of [
+    ["initial", 5.8],
+    ["resume", 2.4],
+    ["refill", 7.8],
+  ]) {
+    const policy = createDirectBuffer(true, mode === "resume");
+    if (mode === "refill") {
+      policy(6, false);
+      policy(0.1, false);
+    }
+    const gap = directGap(ranges, 0, false, true);
+    assert.equal(gap, "drain");
+    assert.equal(policy(0.532, false, gap, ranges, 0).target, goal);
+    const primed = { ...ranges, end: (i) => (i ? 1.116 + goal + 0.01 : 0.532) };
+    assert.equal(policy(0.532, false, gap, primed, 0).target, 0);
+    const next = directGap(ranges, 0.532, false, true);
+    assert.equal(policy(directReserve(ranges, next), false, next).target, goal);
+    assert.equal(policy(goal, false).target, 0);
+    assert.equal(policy(0.1, true, "drain").target, 0);
+  }
+});
+test("RC4: playing a sealed prefix never re-arms buffering as the tail draws nearer", () => {
+  const { directGap, createDirectBuffer } = runInNewContext(
+    script("player") + ";({ directGap, createDirectBuffer })",
+    { performance },
+  );
+  const ranges = {
+    length: 2,
+    start: (i) => [0, 4.1][i],
+    end: (i) => [4, 7.8][i],
+  };
+  const policy = createDirectBuffer(true);
+  for (const pos of [0, 0.046, 0.5, 3.9]) {
+    const gap = directGap(ranges, pos, false, true);
+    assert.equal(policy(4 - pos, false, gap, ranges, pos).target, 0);
+  }
+  assert.equal(
+    policy(3.699, false, directGap(ranges, 4, false, true)).target,
+    5.8,
+  );
+});
 test("RC4: drain a short middle range before backpressure blocks the next append", async () => {
   const buffered = {
     length: 3,
@@ -116,7 +167,7 @@ test("RC4: drain a short middle range before backpressure blocks the next append
     );
   const gap = (pos, b = buffered) => directGap(b, pos, false, true);
   const policy = createDirectBuffer(true);
-  video.paused = policy(4, gap(0) === "drain").target > 0;
+  video.paused = policy(4, false, gap(0), buffered, 0).target > 0;
   await waitForPlaybackRoom(video, new AbortController().signal);
   assert(video.currentTime > 0);
   assert.equal(gap(4), 4.1 + 0.001);
@@ -396,6 +447,57 @@ function monitored() {
   return { q, source, monitor, seconds };
 }
 
+test("RC4: Auto absorbs a blocked window while acknowledged video still plays", () => {
+  const { q, monitor } = monitored();
+  assert(q.choose(0));
+  monitor.buffered = { length: 1, start: () => 168, end: () => 177.017 };
+  // Mac -> Windows: oldest slice 1700 ms, no progress for 1565 ms,
+  // then an ACK 601 ms later. The same range drains during the wait.
+  monitor.currentTime = 172;
+  assert.equal(q.stalled(0, 1700, true, 135), false);
+  monitor.currentTime += 0.6;
+  assert.equal(q.stalled(0, 2300, true, 135), false);
+  q.sample({ capturedAt: 0, sentAt: 0, now: 2301, size: 125000 });
+  assert.equal(q.stalled(450, 2340, true, 2301), false);
+  assert.equal(q.profile.height, 1080);
+  assert.equal(q.stalled(450, 4501, true, 2301), true);
+  assert.equal(q.profile.height, 720);
+});
+test("RC4: early backoff still applies without playable reserve or outside Auto", () => {
+  for (const mode of [
+    "low",
+    "gap",
+    "paused",
+    "seeking",
+    "waiting",
+    "ended",
+    "manual",
+  ]) {
+    const { q, monitor } = monitored();
+    if (mode !== "manual") assert(q.choose(0));
+    monitor.currentTime = 10;
+    monitor.buffered = {
+      length: 2,
+      start: (i) => (i ? 14 : 9),
+      end: (i) => (i ? 24 : mode === "gap" ? 11 : mode === "low" ? 12.999 : 13),
+    };
+    if (mode === "waiting") monitor.readyState = 2;
+    if (["paused", "seeking", "ended"].includes(mode)) monitor[mode] = true;
+    assert.equal(q.stalled(0, 1349, true), false, mode);
+    assert.equal(q.stalled(0, 1350, true), true, mode);
+    assert.equal(q.profile.height, 720, mode);
+  }
+});
+test("RC4: Auto rechecks contiguous reserve on every blocked frame", () => {
+  const { q, monitor } = monitored();
+  assert(q.choose(0));
+  monitor.currentTime = 10;
+  monitor.buffered = { length: 1, start: () => 0, end: () => 13 };
+  assert.equal(q.stalled(0, 1350, true), false);
+  monitor.currentTime += 0.04;
+  assert.equal(q.stalled(0, 1390, true), true);
+  assert.equal(q.profile.height, 720);
+});
 test("RC4: a slow draw loop backs off before the monitor drains old smooth frames", () => {
   const { q, source } = monitored();
   let now = 0;
@@ -581,6 +683,22 @@ test("RC4: a sustained network brake while draining the monitor reduces Full HD 
   assert.equal(q.profile.height, 720);
   q.observe(8670, true);
   assert.equal(q.profile.height, 720);
+});
+test("RC4: an automatic queue brake cannot restart the blocked ACK deadline", () => {
+  for (const reserve of [2.41, 5.017]) {
+    const { q, source, monitor } = monitored();
+    assert(q.choose(0));
+    monitor.buffered = { length: 1, start: () => 0, end: () => reserve };
+    source.paused = true;
+    q.reset();
+    q.observe(1826, true, 1826);
+    assert.equal(q.profile.height, reserve < 3 ? 720 : 1080);
+    q.observe(2199, true, 2199);
+    assert.equal(q.profile.height, reserve < 3 ? 720 : 1080);
+    q.observe(2200, true, 2200);
+    q.observe(2600, true, 2600);
+    assert.equal(q.profile.height, 720);
+  }
 });
 test("RC4: held frames reach the monitor later, not a second encoder failure", () => {
   const { q, seconds } = monitored();

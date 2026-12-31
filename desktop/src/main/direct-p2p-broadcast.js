@@ -544,7 +544,7 @@ function createDirectBroadcast(api, el) {
           if (held && recorder.state === "recording") recorder.pause();
           if (!held && recorder.state === "paused") recorder.resume();
           if (r.capture) r.quality.capture(now, held);
-          r.quality.observe(performance.now(), held);
+          r.quality.observe(performance.now(), held, now - progress);
           r.capture?.requestFrame();
           drawVideo(clip.video, r.quality.profile);
           if (held) {
