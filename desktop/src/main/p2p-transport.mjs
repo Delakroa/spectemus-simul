@@ -1,6 +1,7 @@
 import { SIGNAL, STUN } from "./p2p-network.mjs";
 import { prepareConversation } from "./p2p-conversation.mjs";
 import { prepareVideo } from "./p2p-video-channel.mjs";
+import { ROOM_MEDIA_VERSION } from "./p2p-video-packet.mjs";
 import { liveBinding, prepareAdmission } from "./p2p-binding.mjs";
 import {
   localCandidateAllowed,
@@ -472,7 +473,7 @@ export function startProbe({
     room = joinRoom(
       {
         appId: continuous
-          ? "spectemus-p2p-video-v6"
+          ? "spectemus-p2p-video-v" + ROOM_MEDIA_VERSION
           : admission
             ? "spectemus-p2p-video-v3"
             : "spectemus-p2p-probe-v1",

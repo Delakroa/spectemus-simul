@@ -181,6 +181,7 @@ function createDirectBroadcast(api, el) {
   const selector = el("streamQuality");
   const monitor = createHostMonitor(el, api);
   function stopEncoder(r) {
+    r.wake = undefined;
     clearTimeout(r.startup);
     clearTimeout(r.timer);
     clearTimeout(r.end);
@@ -323,6 +324,9 @@ function createDirectBroadcast(api, el) {
         r.parts.shift();
         r.pending = undefined;
         r.queued -= bytes.length;
+        // An ACK can free the queue just after the 200 ms brake poll.
+        // Wake once; tick still verifies the brake and the active session.
+        if (r.wake && r.queued < 256 * 1024 && r.parts.length <= 8) r.wake();
         r.sent += bytes.length;
         if (last && bytes.length && r.quality && !r.finished) {
           r.quality.sample({ ...slice, now: performance.now() });
@@ -496,11 +500,16 @@ function createDirectBroadcast(api, el) {
         r.stream.addTrack(dest.stream.getAudioTracks()[0]);
       }
       const recorder = (r.recorder = new MediaRecorder(r.stream, {
-        mimeType: "video/webm;codecs=vp8,opus",
+        // Only a buffered movie uses the shared monitor/guest codec.
+        // The standalone sender and the quiet demo keep their VP8 format.
+        mimeType:
+          monitor && clip ? bufferedMovieMime() : "video/webm;codecs=vp8,opus",
         videoBitsPerSecond:
           selector && clip
             ? clip.video.videoHeight >= 1080
-              ? 2400000
+              ? monitor
+                ? 1950000
+                : 2400000
               : clip.video.videoHeight >= 720
                 ? 1550000
                 : 640000
@@ -542,6 +551,7 @@ function createDirectBroadcast(api, el) {
       let due = start + frameMs;
       const clock = {};
       function tick() {
+        r.wake = undefined;
         if (run !== r || r.finished) return;
         if (clip) {
           // A slice may span several in-flight packets. The age of the
@@ -577,6 +587,12 @@ function createDirectBroadcast(api, el) {
             clock.fps = undefined;
             due = performance.now() + 200;
             r.timer = setTimeout(tick, 200);
+            r.wake = () => {
+              r.wake = undefined;
+              clearTimeout(r.timer);
+              due = performance.now();
+              r.timer = setTimeout(tick, 0);
+            };
             return;
           }
           if (r.capture) {

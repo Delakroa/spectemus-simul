@@ -1,7 +1,13 @@
-import { END, ACK, readPacket } from "../main/p2p-video-packet.mjs";
+import {
+  END,
+  ACK,
+  ROOM_MEDIA_VERSION,
+  readPacket,
+} from "../main/p2p-video-packet.mjs";
 
 export const P2P_VERSION = "0.8.0-rc.4";
-export const P2P_BUILD = P2P_VERSION + " · SPS-776";
+export const P2P_BUILD =
+  P2P_VERSION + " · SPS-776 · профиль " + ROOM_MEDIA_VERSION;
 const reasons = new Set([
   "ROUTE_CHANGED",
   "NOT_DIRECT",
@@ -52,7 +58,7 @@ export function previewDiagnostics(write = () => {}) {
   function summary() {
     return {
       build: P2P_BUILD,
-      protocol: 6,
+      protocol: ROOM_MEDIA_VERSION,
       platform: process.platform,
       arch: process.arch,
       role,

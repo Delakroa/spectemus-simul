@@ -5,6 +5,7 @@ import {
   END,
   ACK,
   MEDIA_WINDOW,
+  ROOM_MEDIA_VERSION,
   WINDOW_MS,
   WINDOW_BYTES,
   WINDOW_PARTS,
@@ -20,7 +21,7 @@ export function createVideoBudget(
   continuous = false,
   profile = 4,
 ) {
-  const hd = continuous && [5, 6].includes(profile);
+  const hd = continuous && [5, 6, ROOM_MEDIA_VERSION].includes(profile);
   const recent = [];
   let total = 0,
     parts = 0;

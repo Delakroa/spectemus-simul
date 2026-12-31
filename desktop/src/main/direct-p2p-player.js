@@ -105,14 +105,15 @@ function createDirectBuffer(movie = false, resumed = false) {
   // depleted-reserve policy rebuilds the cushion; starvation still refills.
   // Leave the 3 s upgrade guard plus one recorder slice. Both players
   // must use the same target even if one decoder reports metadata later.
-  let target = movie ? (resumed ? 3.5 : 5.8) : 1.65;
+  const initial = 7.4;
+  let target = movie ? (resumed ? 3.5 : initial) : 1.65;
   let catchUp = false,
     draining = false;
   let lowSince,
     lastLow,
     rebuilding = false;
   let refillAt = -Infinity,
-    reserve = movie ? 5.8 : 2;
+    reserve = movie ? initial : 2;
   return (ahead, end, gap, ranges, position) => {
     // A sealed range must play out, but it isn't the end of the movie.
     // Prime the continuation before showing a short prefix. Don't count
@@ -271,9 +272,10 @@ function createMonitorAlignment() {
 
 // Chromium can stall at HAVE_CURRENT_DATA for seconds in the middle of
 // a continuous WebM range. Re-prime just this decoder, never seek the
-// host's source file or bridge a hole in the received movie.
-function watchBufferedWait(video, signal, active) {
+// host's source file. Only a presented movie may drain a sealed short gap.
+function watchBufferedWait(video, signal, active, movie = () => false) {
   let pending,
+    lastEdge = -1,
     retryAt = 0;
   const cancel = () => {
     if (pending !== undefined) clearTimeout(pending);
@@ -289,9 +291,9 @@ function watchBufferedWait(video, signal, active) {
     video.currentTime > 0;
   video.addEventListener(
     "waiting",
-    () => {
-      if (pending !== undefined || !eligible() || performance.now() < retryAt)
-        return;
+    function checkWait() {
+      if (pending !== undefined || !eligible()) return;
+      if (performance.now() < retryAt && !movie()) return;
       const position = video.currentTime;
       pending = setTimeout(() => {
         pending = undefined;
@@ -300,7 +302,28 @@ function watchBufferedWait(video, signal, active) {
         const { buffered, currentTime } = video;
         for (let i = 0; i < buffered.length; i++) {
           if (buffered.start(i) > currentTime) return;
-          if (buffered.end(i) - currentTime < 0.6) continue;
+          const tail = buffered.end(i) - currentTime;
+          if (tail < 0.6) {
+            // Sparse pictures can stall the decoder just beyond the
+            // normal 45 ms edge. A later range cannot extend this one.
+            // Only after a stationary wait, and at most one short step.
+            if (tail <= 0 || tail > 0.1 || i + 1 >= buffered.length || !movie())
+              continue;
+            // A second sealed range can block the same append before
+            // the decoder cooldown expires. Cross each edge only once.
+            const edge = buffered.end(i);
+            if (edge <= lastEdge) return;
+            const next = directGap(buffered, edge, false, true);
+            if (typeof next !== "number" || next - currentTime > 0.75) return;
+            lastEdge = edge;
+            retryAt = performance.now() + 4000;
+            // A wait during seeking can precede seeked and never repeat.
+            // Recheck only this decoder's own step after it lands.
+            video.addEventListener("seeked", checkWait, { signal, once: true });
+            video.currentTime = next;
+            return;
+          }
+          if (performance.now() < retryAt) return;
           retryAt = performance.now() + 4000;
           video.currentTime = currentTime + 0.001;
           return;
@@ -314,10 +337,14 @@ function watchBufferedWait(video, signal, active) {
   signal.addEventListener("abort", cancel, { once: true });
 }
 
+// Same Electron build at both ends. Choose the format before creating
+// the SourceBuffer, once the first packet identifies a movie or demo.
+function bufferedMovieMime() {
+  return 'video/webm; codecs="vp9,opus"';
+}
 function createDirectPlayer(api, el) {
   const video = el("video"),
     status = el("movieState");
-  const mime = 'video/webm; codecs="vp8,opus"';
   let run,
     frozen,
     resumeNext = false;
@@ -407,6 +434,10 @@ function createDirectPlayer(api, el) {
     });
   }
   async function start(r) {
+    const mime =
+      api.waitForEnd && r.demo === false
+        ? bufferedMovieMime()
+        : 'video/webm; codecs="vp8,opus"';
     if (!MediaSource.isTypeSupported(mime)) throw Error();
     const source = (r.source = new MediaSource());
     r.url = URL.createObjectURL(source);
@@ -662,6 +693,7 @@ function createDirectPlayer(api, el) {
       video,
       options.signal,
       () => run === r && r.playing && !r.blocked && !r.end && r.hasMedia,
+      () => api.waitForEnd && r.demo === false && r.displayed.hasFrame,
     );
     for (const event of ["timeupdate", "waiting", "resize", "seeked"])
       video.addEventListener(event, () => update(r), options);

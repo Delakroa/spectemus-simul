@@ -1,4 +1,7 @@
 // Ordered data channel 44. Ordered sequence across movies in v4, no file metadata.
+// Admission and discovery version, not the binary packet layout. v7
+// selects VP9/Opus for buffered movies; v6 clients require VP8/Opus.
+export const ROOM_MEDIA_VERSION = 7;
 export const MEDIA_WINDOW = 12;
 export const MAX_PAYLOAD = 48 * 1024;
 export const WINDOW_MS = 30_000;

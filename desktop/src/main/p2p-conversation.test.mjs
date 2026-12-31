@@ -86,8 +86,8 @@ test("no delivery before admission, through a failed path check, or after revoca
 });
 test("RC4 has finite byte and fragment budgets, including through wire replacement", () => {
   let now = 0;
-  const bytes = createVideoBudget(() => now, true, 6),
-    count = createVideoBudget(() => now, true, 6);
+  const bytes = createVideoBudget(() => now, true, 7),
+    count = createVideoBudget(() => now, true, 7);
   for (let i = 0; i < 320; i++) assert(bytes(49152));
   for (let i = 0; i < 512; i++) assert(count(1));
   assert(!bytes(1));

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createVideoGate, createVideoBudget } from "./p2p-video-gate.mjs";
+import { ROOM_MEDIA_VERSION } from "./p2p-video-packet.mjs";
 import { createViewingLease, createRoomLease } from "./p2p-viewing-lease.mjs";
 import { createP2pHostRoom } from "./p2p-host-room.mjs";
 import { parseP2pInvitation, p2pDiscovery } from "./p2p-invite.mjs";
@@ -51,7 +52,11 @@ function controller({
     const session = {
       recover,
       role: config.role,
-      budget: createVideoBudget(undefined, together, together ? 6 : 3),
+      budget: createVideoBudget(
+        undefined,
+        together,
+        together ? ROOM_MEDIA_VERSION : 3,
+      ),
       attempts: 0,
     };
     const waitForInvite = together && config.role === "host";
@@ -454,7 +459,9 @@ export function createGuestEntry(options) {
       try {
         const { hostFingerprint, expiresAt, mediaVersion } =
           parseP2pInvitation(link);
-        if (mediaVersion !== (options.together ? 6 : undefined))
+        if (
+          mediaVersion !== (options.together ? ROOM_MEDIA_VERSION : undefined)
+        )
           return reset("incompatible");
         clearTimeout(timer);
         pending = { id: randomUUID(), link, name, hostFingerprint };

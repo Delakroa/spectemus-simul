@@ -78,7 +78,7 @@ test("preview reports only counters and fixed codes, not a room or payload", () 
   handlers.onClose("private");
   assert.deepEqual(report(), {
     build: P2P_BUILD,
-    protocol: 6,
+    protocol: 7,
     platform: process.platform,
     arch: process.arch,
     role: "host",

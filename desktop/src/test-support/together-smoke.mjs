@@ -80,13 +80,14 @@ async function watchEncoder() {
       for (const key of ["choose","capture","observe","stalled","sample","produced","recorded"]) {
         const call=q[key];
         q[key]=(...params)=>{
-          const before=q.profile.height;
+          const before=q.profile.height, fps=q.profile.fps;
           const result=call(...params);
           if(key==="recorded") state.muxed=count(params[0]);
-          if (before!==q.profile.height || key==="choose") record(key,q.profile.height);
-          if (before!==q.profile.height) {
+          const changed=before!==q.profile.height || fps!==q.profile.fps;
+          if (changed || key==="choose") record(key,q.profile.height);
+          if (changed) {
             if(state.changes.length>=16) state.changes.shift();
-            state.changes.push([key,before,q.profile.height]);
+            state.changes.push([key,before,q.profile.height,fps,q.profile.fps]);
           }
           return result;
         };
@@ -110,6 +111,28 @@ async function watchEncoder() {
     };
     const start=MediaRecorder.prototype.start;
     MediaRecorder.prototype.start=function(...args) {
+      if (${competition}) {
+        // Recreate concurrent encoding without another network connection.
+        // Same fixed load on both builds. Discard output; do not tee the movie.
+        state.competition=0;
+        const measure=window.localVideoCounter();
+        let queue=Promise.resolve();
+        const extra=new MediaRecorder(this.stream,{
+          mimeType:"video/webm;codecs=vp8,opus", videoBitsPerSecond:2400000,
+          audioBitsPerSecond:128000, videoKeyFrameIntervalDuration:500
+        });
+        extra.ondataavailable=({data})=>{
+          queue=queue.then(async()=>{
+            if(data.size) state.competition=measure(new Uint8Array(await data.arrayBuffer()));
+          }).catch(()=>{state.competitionFailed=true});
+        };
+        extra.onerror=extra.onstop=()=>{state.competitionFailed=true};
+        const timer=setTimeout(()=>start.call(extra,450),14000);
+        this.addEventListener("stop",()=>{
+          clearTimeout(timer);
+          if(extra.state!=="inactive") extra.stop();
+        },{once:true});
+      }
       // Discard each synthetic frame immediately. No pixel readback. Counts
       // indicate delivery to a second sink, not successful compression.
       if (typeof MediaStreamTrackProcessor === "function") try {
@@ -155,6 +178,7 @@ async function watchEncoder() {
 }
 
 const profile = process.argv.includes("--load-profile");
+const competition = process.argv.includes("--competing-encoder");
 // Only the synthetic fixture bench. Never include a URL, a filename, an
 // invitation or page text. A lost renderer must not mask the first failure.
 async function failureSnapshot(w) {
@@ -218,6 +242,14 @@ async function samplePlayers() {
   return { monitor, viewer };
 }
 function cadence(before, after) {
+  if (competition) {
+    const active = after.monitor.encoder;
+    const frames = active.competition - before.monitor.encoder.competition;
+    assert(
+      !active.competitionFailed && frames > 0,
+      "competing encoder lost video",
+    );
+  }
   const rate = (a, b, key = "frames") =>
     ((b[key] - a[key]) * 1000) / (b.at - a.at);
   const local = rate(before.monitor, after.monitor),
@@ -528,9 +560,22 @@ async function smoke() {
   const slowLink = burst || process.argv.includes("--slow-link");
   if (burst) assert(fullHD && !process.argv.includes("--slow-link"));
   const recheck = process.argv.includes("--recheck");
+  const repeated = process.argv.includes("--repeat-backlogs");
+  // Four blocked periods in the host's ordered media path only.
+  // Milliseconds since first DATA, then duration. Never delay admission.
+  const pulses = [
+    [68000, 4050],
+    [80000, 4210],
+    [110000, 3900],
+    [148000, 2830],
+  ];
+  const applied = new Set();
+  if (repeated) assert(profile && sustain && !competition && !routes && !burst);
   let guestWire,
     timedOut = false;
   if (profile) assert(file && fullHD && field && !online);
+  if (competition)
+    assert(profile && !routes && !recheck && !pressure && !burst);
   if (recheck) assert(field && !routes && !sustain);
   let hold = false,
     delayed = false;
@@ -546,6 +591,7 @@ async function smoke() {
       const pending = [];
       let probe;
       let blockedAt;
+      let firstData;
       let timer;
       function cancel() {
         clearTimeout(timer);
@@ -606,6 +652,17 @@ async function smoke() {
           let due =
             performance.now() +
             (field ? delays[part.seq % delays.length] / 2 : stall ? 3200 : 0);
+          if (repeated && opts.config.role === "host" && part.kind === DATA) {
+            const now = performance.now();
+            firstData ??= now;
+            for (const [offset, duration] of pulses) {
+              const from = firstData + offset;
+              if (now >= from && now < from + duration) {
+                if (due < from + duration) applied.add(offset);
+                due = Math.max(due, from + duration);
+              }
+            }
+          }
           if (backlog)
             due = Math.max(
               due,
@@ -1119,6 +1176,10 @@ async function smoke() {
         previous = current;
       }
       // Keep all six intervals on a cadence dip; do not turn recovery into a pass.
+      if (competition) {
+        const count = previous.monitor.encoder.competition;
+        console.log("Competing encoder video frames", count);
+      }
       assert.equal(lowCadence, 0, "low playback cadence on host or guest");
       noFurtherSearch();
       if (recheck) {
@@ -1352,6 +1413,8 @@ async function smoke() {
         maxMs,
       );
       console.log("Minimum paired FPS over 4-second intervals", minFps);
+      if (repeated)
+        assert.equal(applied.size, pulses.length, "missing backlog");
       if (field) {
         // Measure the stable window only, after the deliberate seeks and
         // profile changes. A 24 fps movie can lose 20% and still meet 18 fps.
@@ -1594,7 +1657,10 @@ async function smoke() {
       "document.querySelector('#localPreview video')?.ended",
       "source finished",
     );
-    for (let i = 0; !lost && i < 125; i++) await wait(50);
+    // Dropping the receipt requires the guest to present the buffered
+    // tail first. Use the same 15 s deadline as the real END drain.
+    const deadline = performance.now() + 15000;
+    while (!lost && performance.now() < deadline) await wait(50);
     assert(lost);
     assert.equal(JSON.parse(host.stats.report()).completedTransfers, 0);
     await until(

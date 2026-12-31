@@ -220,11 +220,14 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     // A later network stall can drop HD to 360p. Cool down only the
     // encoder profile that failed, not the healthy intermediate step.
     if (level === 3) retryFullAt = now + 20000;
-    else retryHDAt = now + 20000;
+    else {
+      retryHDAt = now + 20000;
+      profiles[1].fps = 15;
+    }
     level--;
     reset();
   }
-  // Capture and ACKs may both be smooth while the VP8 encoder drops most
+  // Capture and ACKs may both be smooth while the encoder drops most
   // pictures. Compare consecutive recorder slices, not network throughput.
   function recorded(bytes, at, last) {
     if (!countVideo) return;
@@ -475,7 +478,11 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
   // one playout window to take effect, only while this player has a real,
   // contiguous cushion. A hard stall or encoder overload still wins.
   function lowerForNetwork(now, hard = false) {
-    if (level <= 1) return false;
+    if (level <= 1) {
+      if (level !== 1 || profiles[1].fps === 15) return false;
+      profiles[1].fps = 15;
+      return true;
+    }
     if (
       !hard &&
       level === 2 &&
@@ -485,6 +492,10 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     )
       return false;
     level--;
+    // Drop pixels first on a network downshift of an HD movie. If SD
+    // still backlogs, shed cadence too. Keep the low-load 15 Hz preset
+    // for SD originals, explicit SD, encoder overload and the byte cap.
+    if (level === 1 && full && max >= 2 && manual !== 1) profiles[1].fps = 20;
     hdUntil = level === 2 ? now + 5800 : 0;
     return true;
   }
@@ -537,6 +548,7 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
       const requested = profiles.findIndex((p) => p.height === height);
       if (!full || requested < 1 || requested > max) return false;
       manual = requested;
+      profiles[1].fps = 15;
       hdUntil = 0;
       level = requested;
       reset();
@@ -554,6 +566,7 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
       encoded += size;
       if (full) {
         if (encoded > 4100 * 1024) {
+          profiles[1].fps = 15;
           level = Math.min(level, 1);
           reset();
         }

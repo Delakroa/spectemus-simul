@@ -155,7 +155,8 @@ test("legacy and expired signed invitations stop before discovery", async (t) =>
     ["incompatible"],
     ["incompatible", 4],
     ["incompatible", 5],
-    ["expired", 6],
+    ["incompatible", 6],
+    ["expired", 7],
   ]) {
     const issuedAt =
       Math.floor(Date.now() / 1000) - (phase === "expired" ? 1000 : 0);
