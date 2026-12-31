@@ -27,13 +27,58 @@ function createDirectQuality(video, full = false, monitor) {
     clean = 0,
     since = 0,
     validFrom = 0;
+  let drawStart,
+    draws = 0,
+    captureReady = true;
   function reset() {
     slow = clean = 0;
     baseline = undefined;
     poor = 0;
     healthy = !measured;
     since = 0;
+    drawStart = undefined;
+    captureReady = true;
     validFrom = performance.now();
+  }
+  // The monitor is several seconds behind capture. Count actual drawing
+  // opportunities, not decoded source frames or network acknowledgements.
+  // Leave headroom in Auto. A requested 1080p can tolerate a smaller margin.
+  function capture(now, held) {
+    if (
+      !full ||
+      max < 3 ||
+      level < 2 ||
+      held ||
+      video.paused ||
+      video.seeking ||
+      video.ended ||
+      video.readyState < 2
+    ) {
+      drawStart = undefined;
+      return;
+    }
+    if (drawStart === undefined) {
+      drawStart = now;
+      draws = 0;
+      captureReady = false;
+      return;
+    }
+    draws++;
+    const elapsed = now - drawStart;
+    if (elapsed < 3000) return;
+    // Measure at 720p as well. A fast ACK cannot earn another upgrade
+    // when even the lower profile misses its drawing budget. Round the
+    // fractional wall clock so an exact 20 or 22.5 fps stays on its side.
+    const fps = Math.round((draws * 1000000) / elapsed) / 1000;
+    captureReady = fps >= (manual ? 21 : 23);
+    if (level === 3 && fps < (manual ? 20 : 22.5)) {
+      level--;
+      retryAt = now + 20000;
+      reset();
+    } else {
+      drawStart = now;
+      draws = 0;
+    }
   }
   // A starved encoder produces *less* network pressure. The host monitor
   // decodes the very same acknowledged WebM as the guest, a buffer behind.
@@ -195,6 +240,7 @@ function createDirectQuality(video, full = false, monitor) {
     return true;
   }
   return {
+    capture,
     observe,
     get profile() {
       return profiles[level];
@@ -262,6 +308,7 @@ function createDirectQuality(video, full = false, monitor) {
         if (
           late ||
           !healthy ||
+          (level === 2 && !captureReady) ||
           now < retryAt ||
           level >= (manual ?? max) ||
           (monitor?.buffered && !hasReserve(level === 2 ? 3 : 1.5))

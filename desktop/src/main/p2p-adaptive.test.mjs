@@ -381,6 +381,55 @@ function monitored() {
   return { q, source, monitor, seconds };
 }
 
+test("RC4: a slow draw loop backs off before the monitor drains old smooth frames", () => {
+  const { q, source } = monitored();
+  let now = 0;
+  const draws = (n, fps, held = false) => {
+    for (let i = 0; i < n; i++) {
+      q.capture(now, held);
+      now += 1000 / fps;
+    }
+    return q.profile.height;
+  };
+  assert.equal(draws(100, 23), 1080);
+  assert.equal(draws(80, 16, true), 1080);
+  source.paused = true;
+  assert.equal(draws(80, 16), 1080);
+  source.paused = false;
+  assert.equal(draws(10, 16), 1080);
+  assert.equal(draws(90, 24), 1080);
+  assert.equal(draws(90, 19), 720);
+  assert.equal(draws(100, 16), 720);
+  assert(q.choose(1080));
+  assert.equal(draws(100, 22), 1080);
+  assert(q.choose(0));
+  assert.equal(draws(100, 22), 720);
+});
+test("RC4: sustained slow capture at 720p cannot keep pushing Auto back to 1080p", () => {
+  let t = 0.1;
+  const q = runInNewContext(script("quality") + ";createDirectQuality", {
+    performance: { now: () => t },
+  })({ videoWidth: 1920, videoHeight: 1080, readyState: 4 }, true);
+  let next = t;
+  function run(fps, n) {
+    const seen = new Set();
+    for (let i = 0; i < n; i++) {
+      q.capture(t, false);
+      if (t >= next) {
+        q.sample({ capturedAt: t, sentAt: t, now: t + 60, size: 80000 });
+        next += 450;
+      }
+      seen.add(q.profile.height);
+      t += 1000 / fps;
+    }
+    return [...seen];
+  }
+  assert.deepEqual(run(21, 2300), [720]);
+  assert.deepEqual(run(24, 480), [720, 1080]);
+  assert.deepEqual(run(22.5, 800), [1080]);
+  assert(q.choose(1080));
+  assert.deepEqual(run(20, 800), [1080]);
+});
 test("RC4: a late recorder can exhaust the reserve before the next ACK", () => {
   const { q, source, monitor } = monitored();
   let reserve = 5.2;
