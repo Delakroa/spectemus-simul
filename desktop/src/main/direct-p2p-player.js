@@ -56,13 +56,31 @@ function directReserve(ranges, position) {
 
 // A sealed short hole in the ordered WebM timeline cannot refill. Play
 // the remaining frames first. Never jump to the live edge or over a long gap.
-function directGap(ranges, position, end, movie = false) {
+function directGap(
+  ranges,
+  position,
+  end,
+  movie = false,
+  presentedWait = false,
+) {
   if (position < 0 || !Number.isFinite(position)) return;
   // The first WebM timestamp can be slightly positive. There are no
   // frames before it; waiting at zero cannot increase playable reserve.
   if (movie && position === 0 && ranges.length) {
     const first = ranges.start(0);
     if (first > 0.05 && first <= 0.75) return first;
+  }
+  // Under encoder pressure Chromium can discard the range we played
+  // through before the next update. Only then is there no preceding
+  // range for the loop below. Never skip buffered video or a long hole.
+  if (movie && presentedWait && position > 0 && ranges.length) {
+    const first = ranges.start(0);
+    if (
+      first > position &&
+      first - position <= 0.75 &&
+      (end || ranges.length > 1 || ranges.end(0) - first >= 0.6)
+    )
+      return first;
   }
   for (let i = 1; i < ranges.length; i++) {
     const before = ranges.end(i - 1),
@@ -174,6 +192,9 @@ function createDisplayedParts() {
     lastEnd = 0,
     count = 0;
   return {
+    get hasFrame() {
+      return presented >= 0;
+    },
     frame(time) {
       if (Number.isFinite(time) && time > presented) presented = time;
     },
@@ -404,6 +425,7 @@ function createDirectPlayer(api, el) {
       video.currentTime,
       r.end,
       api.waitForEnd && r.demo === false,
+      r.displayed.hasFrame && !video.seeking && video.readyState <= 2,
     );
     if (typeof gap === "number" && !video.seeking && !r.blocked) {
       video.currentTime = gap;

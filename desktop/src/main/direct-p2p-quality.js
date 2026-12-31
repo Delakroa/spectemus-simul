@@ -96,6 +96,8 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
   let encoded = 0;
   let level = Math.min(full ? 2 : 1, max);
   let baseline,
+    lastPlayback,
+    playingUntil = -Infinity,
     nextProbe = 0,
     poor = 0,
     retryAt = 0;
@@ -118,6 +120,8 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     sliceBaseline = sparseSince = smoothHDFrom = undefined;
     slow = clean = 0;
     baseline = undefined;
+    lastPlayback = undefined;
+    playingUntil = -Infinity;
     poor = 0;
     healthy = !measured;
     since = 0;
@@ -246,6 +250,14 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
       return;
     }
     sparseSince ??= at;
+    // At less than six recorded frames/s a long queue of sparse video
+    // can open gaps in both players. Act after two or more consecutive
+    // fresh slices covering at least 900 ms. Never use one late slice.
+    if (frames - first.frames < elapsed * 0.006) {
+      sliceBaseline.starvedAt = first.starvedAt ?? first.at;
+      if (first.starvedAt !== undefined && at - first.starvedAt >= 900)
+        return backOffEncoder(now);
+    }
     if (at - sparseSince >= 1500) backOffEncoder(now);
   }
   function freshHD(now) {
@@ -313,6 +325,36 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
     }
     if (!measured || now < nextProbe) return;
     nextProbe = now + 1000;
+    // The picture can still be HD while the encoder is already at 1080p.
+    // Check motion independently of the resolution-specific FPS probe.
+    const previous = lastPlayback;
+    const q = monitor.getVideoPlaybackQuality();
+    const shown = q.totalVideoFrames - q.droppedVideoFrames;
+    lastPlayback = undefined;
+    playingUntil = -Infinity;
+    if (
+      manual === 3 &&
+      !held &&
+      !video.paused &&
+      !video.seeking &&
+      !monitor.paused &&
+      !monitor.seeking &&
+      !monitor.ended &&
+      monitor.readyState >= 3
+    ) {
+      lastPlayback = { now, time: monitor.currentTime, shown };
+      if (previous) {
+        const elapsed = now - previous.now;
+        const advanced = (monitor.currentTime - previous.time) * 1000;
+        if (
+          elapsed <= 1500 &&
+          shown > previous.shown &&
+          advanced >= elapsed * 0.8 &&
+          advanced <= elapsed * 1.2
+        )
+          playingUntil = now + 1250;
+      }
+    }
     if (
       video.paused ||
       video.seeking ||
@@ -328,12 +370,11 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
       healthy = false;
       return;
     }
-    const q = monitor.getVideoPlaybackQuality();
     const last = baseline;
     baseline = {
       now,
       input: video.getVideoPlaybackQuality().totalVideoFrames,
-      output: q.totalVideoFrames - q.droppedVideoFrames,
+      output: shown,
       drops: q.droppedVideoFrames,
       time: monitor.currentTime,
     };
@@ -395,6 +436,15 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
   function autoReserve() {
     return !manual && monitor?.buffered && !monitor.ended && hasReserve(3);
   }
+  function manualReserve(now) {
+    return (
+      manual === 3 &&
+      now <= playingUntil &&
+      monitor?.buffered &&
+      !monitor.ended &&
+      hasReserve(3.5)
+    );
+  }
   // A backlog of Full HD slices can outlive the first downshift. Give HD
   // one playout window to take effect, only while this player has a real,
   // contiguous cushion. A hard stall or encoder overload still wins.
@@ -423,10 +473,10 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
       now - progress < deadline
     )
       return false;
-    // Let Auto ride out a blocked send window while acknowledged video
-    // still plays. Recheck on each tick; never extend the hard deadline.
+    // Manual Full HD also needs recent motion and extra reserve.
+    // Recheck on each tick; never extend the hard deadline.
     const hard = now - progress >= 2200;
-    if (full && !hard && autoReserve()) return false;
+    if (full && !hard && (autoReserve() || manualReserve(now))) return false;
     if (full && !lowerForNetwork(now, hard)) return false;
     if (!full) level = 0;
     reset();
@@ -494,9 +544,13 @@ function createDirectQuality(video, full = false, monitor, resuming = false) {
         const late = queued > 250;
         slow = late ? slow + 1 : 0;
         // These receipts describe past queueing, not a live stall. Keep
-        // Full HD in Auto while playable video covers a short backlog.
+        // the profile while playable video covers a short backlog.
         // Retain the slow count and react as soon as the cushion drains.
-        if (slow >= 3 && (level !== 3 || queued >= 1350 || !autoReserve())) {
+        if (
+          slow >= 3 &&
+          (queued >= 1350 ||
+            (!(level === 3 && autoReserve()) && !manualReserve(now)))
+        ) {
           if (lowerForNetwork(now)) reset();
           else clean = since = 0;
           return;

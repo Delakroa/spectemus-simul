@@ -33,6 +33,18 @@ test("buffering, gaps in frame feedback and partial appends cannot imply viewing
   assert.equal(watch().appended(0, ranges(1)), 0);
 });
 
+test("the first presented frame permits gap recovery, not a whole-part receipt", () => {
+  const player = watch();
+  const gap = renderer("player", "directGap");
+  const remaining = { ...ranges(7.75), start: () => 1 };
+  assert.equal(player.appended(0, ranges(0.45)), 0);
+  assert.equal(gap(remaining, 0.45, false, true, player.hasFrame), undefined);
+  player.frame(0.375);
+  assert.equal(player.appended(1, remaining), 0);
+  assert.equal(gap(remaining, 0.45, false, true, player.hasFrame), 1);
+  assert.equal(watch().hasFrame, false);
+});
+
 test("checkpoint trails presented frames, never the end of the delivery queue", () => {
   const host = checkpoints(15);
   for (let i = 1; i <= 12; i++)

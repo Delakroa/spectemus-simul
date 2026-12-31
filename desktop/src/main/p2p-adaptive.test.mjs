@@ -224,6 +224,24 @@ test("RC4: drain a short middle range before backpressure blocks the next append
   assert.equal(gap(0.1, offset(0.25)), undefined);
   assert.equal(directGap(offset(0.12), 0, false, false), undefined);
 });
+test("RC4: a waiting decoder can lose the range just played under encoder pressure", () => {
+  const gap = runInNewContext(script("player") + ";directGap");
+  const ranges = {
+    length: 2,
+    start: (i) => [14.295, 16.053][i],
+    end: (i) => [15.337, 21.394][i],
+  };
+  for (const pos of [13.822292, 13.845456]) {
+    assert.equal(gap(ranges, pos, false, true, true), 14.295);
+    assert.equal(gap(ranges, pos, false, true, false), undefined);
+    assert.equal(gap(ranges, pos, false, false, true), undefined);
+  }
+  assert.equal(gap(ranges, 14.295, false, true, true), "drain");
+  assert.equal(gap(ranges, 13.5, false, true, true), undefined);
+  const short = { ...ranges, length: 1, end: () => 14.4 };
+  assert.equal(gap(short, 13.8, false, true, true), undefined);
+  assert.equal(gap(short, 13.8, true, true, true), 14.295);
+});
 test("RC3: drain a short sealed hole without counting a later buffer or skipping a long gap", () => {
   const gap = runInNewContext(script("player") + ";directGap");
   const ranges = {
@@ -527,6 +545,46 @@ test("RC4: early overload needs an active fast source and fresh, sparse WebM, no
   }
 });
 
+test("RC4: consecutive near-empty slices warn before sparse frames reach the viewer", () => {
+  for (const mode of [
+    "severe",
+    "dip",
+    "slow-source",
+    "delayed-read",
+    "pause",
+  ]) {
+    let now = 0,
+      input = 0;
+    const source = {
+      videoWidth: 1920,
+      videoHeight: 1080,
+      readyState: 4,
+      getVideoPlaybackQuality: () => ({ totalVideoFrames: input }),
+    };
+    const q = runInNewContext(script("quality") + ";createDirectQuality", {
+      performance: { now: () => now },
+    })(source, true, { getVideoPlaybackQuality: () => ({}) });
+    assert(q.choose(1080));
+    q.recorded(tracks, 0, false);
+    for (let i = 0; i <= 2; i++) {
+      now = i * 450;
+      input += mode === "slow-source" ? 2 : 11;
+      source.paused = mode === "pause" && i === 1;
+      const count = mode === "dip" && i === 2 ? 11 : 1;
+      for (let j = 0; j < count; j++)
+        q.recorded(
+          picture,
+          now - (mode === "delayed-read" && i === 1 ? 300 : 0),
+          j === count - 1,
+        );
+      assert.equal(
+        q.profile.height,
+        i === 2 && mode === "severe" ? 720 : 1080,
+        mode,
+      );
+    }
+  }
+});
 test("RC4: sparse encoded video on a manual restart uses the same guarded recovery as slow drawing", () => {
   for (const condition of ["smooth", "sparse", "unsupported"]) {
     let t = 0,
@@ -621,6 +679,73 @@ function monitored() {
   return { q, source, monitor, seconds };
 }
 
+test("RC4: manual Full HD rides out the Windows host trace only with advancing playback", () => {
+  for (const mode of [
+    "normal",
+    "hard",
+    "low",
+    "waiting",
+    "stale",
+    "frozen",
+    "audio-only",
+    "all-dropped",
+    "severe",
+  ]) {
+    const { q, monitor } = monitored();
+    let reserve = 4.326;
+    monitor.buffered = {
+      length: 1,
+      start: () => 0,
+      end: () => monitor.currentTime + reserve,
+    };
+    const play = (ms) => {
+      if (mode !== "frozen") monitor.currentTime = ms / 1000;
+      const frames = Math.floor(ms * 0.024);
+      monitor.getVideoPlaybackQuality = () => ({
+        totalVideoFrames: mode === "audio-only" ? 1 : frames,
+        droppedVideoFrames: mode === "all-dropped" ? frames : 0,
+      });
+      q.observe(ms);
+    };
+    // The preview can still show the HD buffered before the selection.
+    monitor.videoHeight = 720;
+    for (let t = 1000; t <= (mode === "stale" ? 2000 : 3000); t += 1000)
+      play(t);
+    if (mode === "low") reserve = 3.49;
+    if (mode === "waiting") monitor.readyState = 2;
+    const backedOff = q.stalled(
+      1200,
+      3657,
+      true,
+      mode === "hard" ? 1457 : 2045,
+    );
+    if (!["normal", "severe"].includes(mode)) {
+      assert.equal(backedOff, true, mode);
+      assert.equal(q.profile.height, 720);
+      continue;
+    }
+    assert.equal(backedOff, false);
+    for (let t = 4000; t <= 8000; t += 1000) play(t);
+    // Measured queue, delivery and continuous reserve. First two
+    // sampling times are synthetic; use the recorder's nominal cadence.
+    for (const [i, [queued, delivery, ahead]] of [
+      [311, 2148, 4214],
+      [584, 1845, 4264],
+      [mode === "severe" ? 1350 : 554, 1731, 4385],
+    ].entries()) {
+      const now = 8615 + 450 * i;
+      reserve = ahead / 1000;
+      play(now);
+      q.sample({
+        now,
+        sentAt: now - delivery,
+        capturedAt: now - delivery - queued,
+        size: 125000,
+      });
+    }
+    assert.equal(q.profile.height, mode === "severe" ? 720 : 1080, mode);
+  }
+});
 test("RC4: Auto absorbs a blocked window while acknowledged video still plays", () => {
   const { q, monitor } = monitored();
   assert(q.choose(0));

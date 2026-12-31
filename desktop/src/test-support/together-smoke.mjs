@@ -1230,9 +1230,20 @@ async function smoke() {
           const proto=CanvasCaptureMediaStreamTrack.prototype;
           const frame=proto.requestFrame;
           let n=0;
-          window.skipped=0;
+          window.skipped=window.skippedFull=0;
+          const from=window.encoderHistory?.length;
+          window.pressureCause=()=>window.encoderHistory?.slice(from).find(change=>change[2]===720)?.[1];
           proto.requestFrame=function(){
-            if(this.canvas.height===1080 && ++n%6){ window.skipped++; return; }
+            const full=this.canvas.height===1080;
+            // An early backoff can arrive after ~20 omissions at 24 Hz.
+            // Finish the same minimum dose across the resize, not on
+            // unrelated canvases or before Full HD was actually stressed.
+            const finish=this.canvas.height===720 && window.skippedFull>0 && window.skipped<31;
+            if((full || finish) && ++n%6){
+              if(full) window.skippedFull++;
+              window.skipped++;
+              return;
+            }
             return frame.call(this);
           };
           window.releasePressure=()=>{proto.requestFrame=frame};
@@ -1244,12 +1255,14 @@ async function smoke() {
           "backoff to 720p",
           30000,
         );
-        assert(
-          await run(
-            host,
-            "window.skipped>30 && el('streamQuality').value==='1080'",
-          ),
+        const injection = await run(
+          host,
+          "({full:window.skippedFull,total:window.skipped,cause:window.pressureCause(),selected:el('streamQuality').value})",
         );
+        console.log("Pressure injection", JSON.stringify(injection));
+        assert(injection.full > 0 && injection.total > 30);
+        assert.equal(injection.selected, "1080");
+        if (profile) assert.equal(injection.cause, "recorded");
         await run(host, "window.releasePressure()");
         await wait(1000);
         const before = await samplePlayers();
